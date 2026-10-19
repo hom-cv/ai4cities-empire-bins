@@ -1,13 +1,13 @@
 """Download raw NYC Open Data tables for the Empire Bin model.
 
 Usage (from the data-pipeline directory):
-  pipenv run python fetch.py explore311 [year]  # complaint types + descriptors for one year (default 2025)
-  pipenv run python fetch.py pluto              # ~860k tax lots
-  pipenv run python fetch.py rodent             # DOHMH rodent inspections (all years)
-  pipenv run python fetch.py 311                # sanitation/rodent 311 requests since 2020, one file per month
-  pipenv run python fetch.py all
+  pipenv run python extract.py explore311 [year]  # complaint types + descriptors for one year (default 2025)
+  pipenv run python extract.py pluto              # ~860k tax lots
+  pipenv run python extract.py rodent             # DOHMH rodent inspections (all years)
+  pipenv run python extract.py 311                # sanitation/rodent 311 requests since 2020, one file per month
+  pipenv run python extract.py all
 
-Output: data/raw/<name>/*.parquet (all columns saved as text; types are fixed in the cleaning step).
+Output: data/raw/<name>/*.parquet (all columns saved as text; types are fixed in the transform step).
 Re-running skips files already downloaded, so an interrupted run can resume.
 Set SOCRATA_APP_TOKEN (free, data.cityofnewyork.us -> Developer Settings) to avoid throttling.
 """

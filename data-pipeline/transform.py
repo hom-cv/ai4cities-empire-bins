@@ -1,7 +1,7 @@
 """Clean the raw downloads and build the combined raw table (KAN-7).
 
-Usage (from the data-pipeline directory, after fetch.py):
-  pipenv run python clean.py
+Usage (from the data-pipeline directory, after extract.py):
+  pipenv run python transform.py
 
 Reads   data/raw/{pluto,311,rodent}/
 Writes  data/clean/pluto.parquet, sr311.parquet, rodent.parquet   (one cleaned table per dataset)
