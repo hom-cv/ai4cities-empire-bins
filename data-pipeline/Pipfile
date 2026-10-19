@@ -4,6 +4,12 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
+duckdb = "*"
+numpy = "*"
+pandas = "*"
+pyarrow = "*"
+requests = "*"
+scipy = "*"
 
 [dev-packages]
 

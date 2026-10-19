@@ -1,7 +1,7 @@
 """Clean the raw downloads and build the combined raw table (KAN-7).
 
-Usage (from repo root, after fetch.py):
-  python pipeline/clean.py
+Usage (from the data-pipeline directory, after fetch.py):
+  pipenv run python clean.py
 
 Reads   data/raw/{pluto,311,rodent}/
 Writes  data/clean/pluto.parquet, sr311.parquet, rodent.parquet   (one cleaned table per dataset)
@@ -125,7 +125,7 @@ def resolve_bbl(df, dataset, pidx, constructed=None):
     return df
 
 
-# per-dataset cleaning 
+# per-dataset cleaning
 
 def clean_pluto():
     p = load("pluto")

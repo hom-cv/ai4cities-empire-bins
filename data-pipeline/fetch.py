@@ -1,21 +1,16 @@
 """Download raw NYC Open Data tables for the Empire Bin model.
 
-Usage (from repo root):
-  python pipeline/fetch.py explore311 [year]   # complaint types + descriptors for one year (default 2025)
-  python pipeline/fetch.py pluto               # ~860k tax lots
-  python pipeline/fetch.py rodent              # DOHMH rodent inspections (all years)
-  python pipeline/fetch.py 311                 # sanitation/rodent 311 requests since 2020, one file per month
-  python pipeline/fetch.py all
+Usage (from the data-pipeline directory):
+  pipenv run python fetch.py explore311 [year]  # complaint types + descriptors for one year (default 2025)
+  pipenv run python fetch.py pluto              # ~860k tax lots
+  pipenv run python fetch.py rodent             # DOHMH rodent inspections (all years)
+  pipenv run python fetch.py 311                # sanitation/rodent 311 requests since 2020, one file per month
+  pipenv run python fetch.py all
 
 Output: data/raw/<name>/*.parquet (all columns saved as text; types are fixed in the cleaning step).
 Re-running skips files already downloaded, so an interrupted run can resume.
 Set SOCRATA_APP_TOKEN (free, data.cityofnewyork.us -> Developer Settings) to avoid throttling.
 """
-#Download raw NYC open data tables for the Empire Bin model. Usage (from repo root): python pipeline/fetch.py explore311 [year]  
-# complaint types + descriptors for one year (default 2025) python pipeline/fetch.py pluto               
-# ~860k tax lots python pipeline/fetch.py rodent              
-# DOHMH rodent inspections (all years) python pipeline/fetch.py 311                 
-# sanitation/rodent 311 requests since 2020, one file per month python pipeline/fetch.py all Output: data/raw/<name>/*.parquet (all columns saved as text; types are fixed in the cleaning step). Re-running skips files already downloaded, so an interrupted run can resume. Set SOCRATA_APP_TOKEN (free, data.cityofnewyork.us -> Developer Settings) to avoid throttling.
 import os
 import sys
 import time
@@ -102,7 +97,7 @@ def columns_for(name):
 
 def fetch(name):
     """Download a whole dataset in pages (used for PLUTO and rodent inspections)."""
-    url = f"{BASE}/resource/{DATASETS[name]['id']}.json" 
+    url = f"{BASE}/resource/{DATASETS[name]['id']}.json"
     cols = columns_for(name)
     total = int(get(url, {"$select": "count(*) AS n"})[0]["n"])
     print(f"[{name}] {total:,} rows, {len(cols)} columns")
