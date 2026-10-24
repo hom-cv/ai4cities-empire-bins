@@ -14,11 +14,11 @@ class ComplaintForecaster(RegressorMixin, BaseEstimator):
         self.estimator = estimator
 
     def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
-        """Input: X (n, p), y (n, 3); unavailable labels are NaN, never zero.
+        """Input: X (n,12*q+s), y (n, 3); unavailable labels are NaN, never zero.
         Fit each output on its observed rows; store estimators_; return self.
         """
         raise NotImplementedError
 
     def predict(self, X: ArrayLike) -> NDArray:
-        """Input: X (n, p), same feature order; output: non-negative counts (n, 3)."""
+        """Input: X (n,12*q+s), same feature order; output: non-negative counts (n, 3)."""
         raise NotImplementedError
