@@ -115,8 +115,6 @@ By default, the script processes batches of 10,000 lots, computing each lot's co
 
 Counts and rolling count totals use int64; BBL uses string; month uses date; month-of-year uses int16; history length uses int32; rates use float64; rat activity targets use nullable int8; and availability flags use bool. NULL means a value cannot be calculated or has not been observed. It has a different meaning from numeric zero.
 
-The previous `y_rat_active_next_month` and `rat_label_observed` columns are replaced by the explicit `_1m` fields below, followed by corresponding `_2m` and `_3m` fields. Consumers should update references to the old names. This changes the panel from 43 to 47 columns.
-
 | Column | Meaning |
 |---|---|
 | `bbl` | Tax lot identifier and part of the unique key. It does not identify an individual building. |
