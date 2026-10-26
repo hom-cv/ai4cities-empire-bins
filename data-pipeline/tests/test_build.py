@@ -8,10 +8,9 @@ from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
+import build
 import pyarrow as pa
 import pyarrow.parquet as pq
-
-import build
 
 
 class BuildTests(unittest.TestCase):

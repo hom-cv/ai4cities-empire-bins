@@ -11,7 +11,6 @@ import argparse
 from pathlib import Path
 
 import duckdb
-
 from app.builders.constants import PANEL_COLUMNS
 from app.builders.pipeline import build
 from app.core.settings import settings

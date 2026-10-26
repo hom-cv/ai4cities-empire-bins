@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from app.schemas.socrata import DatasetSchema
 from pydantic import (
     AnyHttpUrl,
     Field,
@@ -11,8 +12,6 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-from app.schemas.socrata import DatasetSchema
 
 
 def default_datasets():

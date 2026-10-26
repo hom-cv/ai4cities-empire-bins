@@ -8,7 +8,6 @@ Writes  data/transform/
 """
 
 import pandas as pd
-
 from app.core.settings import settings
 from app.transformers.bbl import PlutoLotIndex
 from app.transformers.cleaning import CLEANING_LOG
