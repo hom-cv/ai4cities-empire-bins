@@ -1,0 +1,11 @@
+name: ai4c-model
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - numpy
+  - pandas
+  - pyarrow>=21
+  - scikit-learn
+  - matplotlib
+  - psutil
