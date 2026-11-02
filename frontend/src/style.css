@@ -256,3 +256,18 @@ body.basemap-dark .weight input[type='range'] {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Area hover label */
+.leaflet-tooltip.area-tooltip {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(16, 40, 33, 0.18);
+  color: #13261f;
+  font-size: 12.5px;
+  line-height: 1.4;
+  padding: 6px 10px;
+}
+.leaflet-tooltip.area-tooltip::before { display: none; }

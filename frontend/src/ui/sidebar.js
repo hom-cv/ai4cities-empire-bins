@@ -2,6 +2,8 @@
 // window.addEventListener('weights-change', (e) => console.log(e.detail));
 // e.detail = { need, pressure, feasibility }, each 0-100.
 
+import { setWeights } from '../state.js';
+
 const WEIGHTS = [
   { key: 'need', label: 'Sanitation need', hint: 'Bags on the street, rats, 311 complaints', color: '#194e43' },
   { key: 'pressure', label: 'Waste pressure', hint: 'Households served and trash produced', color: '#3f8f7a' },
@@ -72,7 +74,7 @@ export function initSidebar(el) {
       const p = PRESETS[chip.dataset.preset];
       chip.classList.toggle('active', WEIGHTS.every((w) => p[w.key] === vals[w.key]));
     }
-    window.dispatchEvent(new CustomEvent('weights-change', { detail: vals }));
+    setWeights(vals);
   }
 
   el.addEventListener('input', (e) => {
