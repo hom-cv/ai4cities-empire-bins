@@ -7,5 +7,6 @@ dependencies:
   - pandas
   - pyarrow>=21
   - scikit-learn
+  - joblib
   - matplotlib
   - psutil

@@ -8,9 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import joblib
 import psutil
 import pyarrow as pa
 import pyarrow.dataset as ds
+import sklearn
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator
 from sklearn.metrics import (average_precision_score, brier_score_loss, log_loss,
@@ -20,7 +22,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from models.complaint_model import ComplaintForecaster
 from models.rodent_model import RatActivityForecaster
-from models.visualize import plot_evaluation
+from models.visualize import collect_loss_history, plot_evaluation, plot_loss_curves
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_FINAL = Path(__file__).resolve().parents[2] / "data" / "data" / "final"
@@ -121,11 +123,15 @@ def prepare_data(
 def train_models(
     final_dir: Path, static_features: tuple[str, ...], window: tuple[date, date, date],
     complaint_estimator: BaseEstimator | None = None, rodent_estimator: BaseEstimator | None = None,
-    *, max_lots: int | None = None,
+    *, max_lots: int | None = None, validation_month: date | None = None,
 ) -> tuple[tuple[ComplaintForecaster, RatActivityForecaster], dict]:
     """Prepare and fit each task once with all three targets, releasing its X before the next task."""
     models = (ComplaintForecaster(complaint_estimator), RatActivityForecaster(rodent_estimator))
-    info = {"training_rows": {}, "training_labels": {}, "feature_columns": {}}
+    info = {"training_rows": {}, "training_labels": {}, "feature_columns": {},
+            "boosting_iterations": {}, "loss_history": [], "loss_validation_labels": {}}
+    validation_month = pd.Timestamp(validation_month) if validation_month is not None else None
+    if validation_month is not None and (validation_month.day != 1 or validation_month < pd.Timestamp(window[2])):
+        raise ValueError("Use a first-of-month validation date on or after label_cutoff.")
     for task, model in zip(("complaint", "rodent"), models):
         X, y = prepare_data(final_dir, static_features, window, task, training=True, max_lots=max_lots)
         info["training_rows"][task] = len(X)
@@ -136,7 +142,18 @@ def train_models(
         except NotImplementedError as exc:
             raise NotImplementedError(f"{type(model).__name__}.fit is not implemented; "
                                       "implement the model before running real evaluation.") from exc
+        estimator = getattr(model, "model_", None)
+        iterations = getattr(estimator, "n_iter_", None)
+        info["boosting_iterations"][task] = int(iterations) if iterations is not None else None
+        info["loss_history"].extend(collect_loss_history(model, X, y, task, "train").to_dict("records"))
         del X, y
+        if validation_month is not None:
+            validation_window = (validation_month, validation_month, validation_month + pd.DateOffset(months=3))
+            X, y = prepare_data(final_dir, static_features, validation_window, task, max_lots=max_lots)
+            info["loss_validation_labels"][task] = np.isfinite(y).sum(axis=0).tolist()
+            info["loss_history"].extend(collect_loss_history(model, X, y, task, "validation").to_dict("records"))
+            del X, y
+        LOGGER.info("%s: fitted %s boosting iterations", task, info["boosting_iterations"][task])
     return models, info
 
 
@@ -183,6 +200,7 @@ def main(
     train_window: tuple[date, date, date], predict_month: date,
     complaint_estimator: BaseEstimator | None = None, rodent_estimator: BaseEstimator | None = None,
     *, output_dir: Path | None = None, max_lots: int | None = None, run_label: str = "Project models",
+    validation_month: date | None = None,
 ) -> pd.DataFrame:
     """Train each task separately, predict three months per call, evaluate, and save plots."""
     final_dir = Path(final_dir)
@@ -190,8 +208,30 @@ def main(
     predict_month = pd.Timestamp(predict_month)
     if not start <= end <= predict_month or cutoff > predict_month:
         raise ValueError("Require train_start <= train_end <= predict_month and label_cutoff <= predict_month.")
+    latest_validation = predict_month - pd.DateOffset(months=3)
+    if validation_month is None:
+        validation_month = latest_validation if latest_validation >= cutoff else None
+    else:
+        validation_month = pd.Timestamp(validation_month)
+        if validation_month.day != 1 or not cutoff <= validation_month <= latest_validation:
+            raise ValueError("Require label_cutoff <= validation_month <= predict_month minus three months.")
+    output_dir = Path(output_dir) if output_dir is not None else final_dir.parent / "model-results"
+    if output_dir.resolve() == final_dir.resolve() or final_dir.resolve() in output_dir.resolve().parents:
+        raise ValueError("Use an output directory outside the final input dataset.")
+    output_dir.mkdir(parents=True, exist_ok=True)
     models, training = train_models(final_dir, static_features, train_window,
-        complaint_estimator, rodent_estimator, max_lots=max_lots)
+        complaint_estimator, rodent_estimator, max_lots=max_lots, validation_month=validation_month)
+    model_files = {"complaint": "complaint_model.joblib", "rodent": "rodent_model.joblib"}
+    versions = {"python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__,
+                "scikit-learn": sklearn.__version__, "joblib": joblib.__version__}
+    for (task, filename), model in zip(model_files.items(), models):
+        model.feature_names_in_ = np.asarray(training["feature_columns"][task], dtype=object)
+        model.n_features_in_ = len(model.feature_names_in_)
+        model.training_window_ = tuple(str(value.date()) for value in (start, end, cutoff))
+        model.library_versions_ = versions.copy()
+        joblib.dump(model, output_dir / filename, compress=3)
+        LOGGER.info("Saved fitted %s model to %s", task, output_dir / filename)
+    loss_history = pd.DataFrame(training.pop("loss_history"))
     evaluation_cutoff = predict_month + pd.DateOffset(months=3)
     predictions, evaluation = predict_models(models, final_dir, static_features, predict_month, max_lots=max_lots)
     rows = []
@@ -220,22 +260,22 @@ def main(
             rows.append(row)
     metrics = pd.DataFrame(rows).reindex(columns=["task", "horizon", "n_rows", "coverage", "mae", "rmse",
         "n_positive", "brier", "log_loss", "roc_auc", "average_precision", "reason", "run_label"])
-    output_dir = Path(output_dir) if output_dir is not None else final_dir.parent / "model-results"
-    if output_dir.resolve() == final_dir.resolve() or final_dir.resolve() in output_dir.resolve().parents:
-        raise ValueError("Use an output directory outside the final input dataset.")
-    output_dir.mkdir(parents=True, exist_ok=True)
     predictions.to_parquet(output_dir / "predictions.parquet", index=False)
     evaluation.to_parquet(output_dir / "evaluation.parquet", index=False)
     metrics.to_csv(output_dir / "metrics.csv", index=False)
+    loss_history.to_csv(output_dir / "loss_history.csv", index=False)
     metadata = {"run_label": run_label, "final_dir": str(final_dir.resolve()), "max_lots": max_lots,
                 "sampling_seed": 42, "train_window": [str(value.date()) for value in (start, end, cutoff)],
                 "predict_month": str(predict_month.date()), "evaluation_cutoff": str(evaluation_cutoff.date()),
+                "loss_validation_month": str(validation_month.date()) if validation_month is not None else None,
                 **training, "stride_months": 3, "prediction_rows": len(predictions),
                 "dynamic_features": {"complaint": COMPLAINT_FEATURES, "rodent": RODENT_FEATURES},
                 "static_features": static_features,
+                "model_files": model_files, "library_versions": versions,
                 "model_classes": [type(model).__name__ for model in models]}
     (output_dir / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     plot_evaluation(evaluation, metrics, output_dir, title=run_label)
+    plot_loss_curves(loss_history, output_dir, title=run_label)
     LOGGER.info("Saved forecasts, metrics and plots to %s", output_dir)
     return predictions
 
@@ -248,9 +288,12 @@ if __name__ == "__main__":
     parser.add_argument("--train-end", type=date.fromisoformat, required=True)
     parser.add_argument("--label-cutoff", type=date.fromisoformat, required=True)
     parser.add_argument("--predict-month", type=date.fromisoformat, required=True)
+    parser.add_argument("--validation-month", type=date.fromisoformat,
+                        help="Loss-curve validation origin; defaults to predict-month minus three if after label-cutoff")
     parser.add_argument("--max-lots", type=int, help="Fixed random BBL cohort, seed 42; omit for all BBLs")
     parser.add_argument("--static-features", nargs="*", default=DEFAULT_STATIC)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     main(args.final_dir, tuple(args.static_features), (args.train_start, args.train_end, args.label_cutoff),
-         args.predict_month, output_dir=args.output_dir, max_lots=args.max_lots)
+         args.predict_month, output_dir=args.output_dir, max_lots=args.max_lots,
+         validation_month=args.validation_month)

@@ -4,12 +4,14 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
-duckdb = "*"
-numpy = "*"
-pandas = "*"
-pyarrow = "*"
-requests = "*"
-scipy = "*"
+duckdb = "1.5.*"
+numpy = "2.5.*"
+pandas = "3.0.*"
+pydantic = "2.14.*"
+pydantic-settings = "2.16.*"
+pyarrow = "26.0.*"
+requests = "2.34.*"
+scipy = "1.18.*"
 
 [dev-packages]
 

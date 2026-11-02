@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import joblib
 
 pipeline = importlib.import_module("models.main")
 
@@ -206,7 +207,57 @@ class MainTests(unittest.TestCase):
         self.assertEqual(len(metadata["feature_columns"]["complaint"]), 56)
         self.assertEqual(len(metadata["feature_columns"]["rodent"]), 128)
         self.assertEqual(metadata["stride_months"], 3)
+        self.assertEqual(metadata["model_files"],
+                         {"complaint": "complaint_model.joblib", "rodent": "rodent_model.joblib"})
+        for task, name in metadata["model_files"].items():
+            loaded = joblib.load(output / name)
+            X, _ = pipeline.prepare_data(self.root, self.static,
+                (date(2025, 6, 1), date(2025, 6, 1), date(2025, 9, 1)), task)
+            np.testing.assert_array_equal(loaded.feature_names_in_, X.columns)
+            self.assertEqual(loaded.n_features_in_, X.shape[1])
+            if task == "complaint":
+                actual = loaded.predict(X)
+                expected = result.filter(like="pred_sr_core_count").to_numpy()
+            else:
+                actual = np.column_stack([p[:, 1] for p in loaded.predict_proba(X)])
+                expected = result.filter(like="pred_rat_active_probability").to_numpy()
+            np.testing.assert_array_equal(actual, expected)
+        self.assertIn("scikit-learn", metadata["library_versions"])
+        self.assertIsNone(metadata["loss_validation_month"])
+        self.assertTrue((output / "loss_history.csv").exists())
+        self.assertTrue((output / "loss_curves.png").exists())
         self.assertGreaterEqual(len(list(output.glob("*.png"))), 2)
+
+    def test_models_are_saved_before_prediction_or_plotting_can_fail(self):
+        output_temp = tempfile.TemporaryDirectory()
+        self.addCleanup(output_temp.cleanup)
+        output = Path(output_temp.name)
+        with patch.object(pipeline, "ComplaintForecaster", ComplaintDouble), patch.object(
+                pipeline, "RatActivityForecaster", RodentDouble), patch.object(
+                pipeline, "predict_models", side_effect=RuntimeError("prediction failed")):
+            with self.assertRaisesRegex(RuntimeError, "prediction failed"):
+                pipeline.main(self.root, self.static,
+                    (date(2024, 12, 1), date(2025, 3, 1), date(2025, 6, 1)), date(2025, 6, 1),
+                    output_dir=output)
+        self.assertEqual(joblib.load(output / "complaint_model.joblib").n_features_in_, 56)
+        self.assertEqual(joblib.load(output / "rodent_model.joblib").n_features_in_, 128)
+
+    def test_time_validation_is_between_training_labels_and_final_evaluation(self):
+        output_temp = tempfile.TemporaryDirectory()
+        self.addCleanup(output_temp.cleanup)
+        output = Path(output_temp.name)
+        with patch.object(pipeline, "ComplaintForecaster", ComplaintDouble), patch.object(
+                pipeline, "RatActivityForecaster", RodentDouble):
+            pipeline.main(self.root, self.static,
+                (date(2024, 12, 1), date(2025, 3, 1), date(2025, 6, 1)), date(2025, 9, 1),
+                output_dir=output)
+        metadata = json.loads((output / "run.json").read_text())
+        self.assertEqual(metadata["loss_validation_month"], "2025-06-01")
+        self.assertEqual(metadata["loss_validation_labels"]["complaint"], [3, 3, 3])
+        with self.assertRaises(ValueError):
+            pipeline.main(self.root, self.static,
+                (date(2024, 12, 1), date(2025, 3, 1), date(2025, 6, 1)), date(2025, 9, 1),
+                validation_month=date(2025, 3, 1), output_dir=output)
 
 
 if __name__ == "__main__":

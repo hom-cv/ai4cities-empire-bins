@@ -7,7 +7,68 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.calibration import calibration_curve
-from sklearn.metrics import precision_recall_curve, roc_curve
+from sklearn.metrics import log_loss, mean_poisson_deviance, precision_recall_curve, roc_curve
+
+
+def collect_loss_history(model, X: pd.DataFrame, y: np.ndarray, task: str, split: str) -> pd.DataFrame:
+    """Evaluate fitted boosting stages on observed targets, one horizon at a time."""
+    estimator = getattr(model, "model_", None)
+    method = "staged_predict" if task == "complaint" else "staged_predict_proba"
+    n_labels = int(np.isfinite(y).sum())
+    reason = "No observed labels" if not n_labels else "No staged predictions (constant or unsupported estimator)"
+    if not n_labels or not hasattr(estimator, method):
+        return pd.DataFrame([dict(task=task, split=split, iteration=np.nan, loss=np.nan,
+                                  n_labels=n_labels, reason=reason)])
+    values = np.asarray(X, dtype=np.float32)
+    totals = {}
+    for j in range(3):
+        valid = np.isfinite(y[:, j])
+        if not valid.any():
+            continue
+        # Reuse the same fitted model; avoid constructing three copies of the whole input.
+        features = np.empty((int(valid.sum()), values.shape[1] + 1), dtype=np.float32)
+        features[:, :-1], features[:, -1] = values[valid], j + 1
+        target = y[valid, j]
+        for iteration, prediction in enumerate(getattr(estimator, method)(features), 1):
+            if task == "complaint":
+                loss = .5 * mean_poisson_deviance(target, np.maximum(prediction, np.finfo(float).eps)) * len(target)
+            else:
+                loss = log_loss(target, prediction, labels=estimator.classes_, normalize=False)
+            totals[iteration] = totals.get(iteration, 0.) + loss
+    return pd.DataFrame([dict(task=task, split=split, iteration=iteration, loss=loss / n_labels,
+                               n_labels=n_labels, reason="") for iteration, loss in totals.items()])
+
+
+def plot_loss_curves(history: pd.DataFrame, output_dir: Path, *, title: str = "Project models") -> Path:
+    """Save fitting-input and independent time-validation loss by boosting iteration."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    figure, axes = plt.subplots(1, 2, figsize=(12, 4), layout="constrained")
+    for axis, task, label in zip(axes, ("complaint", "rodent"), ("Half Poisson deviance", "Log loss")):
+        rows = history[history.task == task]
+        plotted = []
+        for split, name, color in (("train", "Fit inputs", "#207d92"),
+                                    ("validation", "Time validation", "#d87539")):
+            curve = rows[(rows.split == split) & rows.loss.notna()].sort_values("iteration")
+            if len(curve):
+                axis.plot(curve.iteration, curve.loss, color=color,
+                          label=f"{name} (n={int(curve.n_labels.iloc[0]):,})")
+                plotted.append(split)
+        if plotted:
+            axis.legend()
+        else:
+            note = rows.reason.dropna().iloc[0] if len(rows) else "No loss history"
+            axis.text(.5, .5, note, transform=axis.transAxes, ha="center", wrap=True)
+        if "validation" not in plotted:
+            axis.text(.02, .98, "No independent validation curve", transform=axis.transAxes,
+                      fontsize=9, va="top")
+        axis.set(title=task.capitalize(), xlabel="Boosting iteration", ylabel=label)
+        axis.grid(alpha=.2)
+    figure.suptitle(f"{title} | Loss on observed target entries")
+    path = output_dir / "loss_curves.png"
+    figure.savefig(path, dpi=160)
+    plt.close(figure)
+    return path
 
 
 def plot_evaluation(evaluation: pd.DataFrame, metrics: pd.DataFrame, output_dir: Path,
