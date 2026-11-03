@@ -15,8 +15,9 @@ import pyarrow.dataset as ds
 import sklearn
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator
-from sklearn.metrics import (average_precision_score, brier_score_loss, log_loss,
-                             mean_absolute_error, mean_squared_error, roc_auc_score)
+from sklearn.metrics import (average_precision_score, brier_score_loss, f1_score, log_loss,
+                             mean_absolute_error, mean_squared_error, precision_score,
+                             recall_score, roc_auc_score)
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -125,34 +126,41 @@ def train_models(
     complaint_estimator: BaseEstimator | None = None, rodent_estimator: BaseEstimator | None = None,
     *, max_lots: int | None = None, validation_month: date | None = None,
 ) -> tuple[tuple[ComplaintForecaster, RatActivityForecaster], dict]:
-    """Prepare and fit each task once with all three targets, releasing its X before the next task."""
+    """Fit each task once with observed targets and an optional later validation origin."""
     models = (ComplaintForecaster(complaint_estimator), RatActivityForecaster(rodent_estimator))
     info = {"training_rows": {}, "training_labels": {}, "feature_columns": {},
-            "boosting_iterations": {}, "loss_history": [], "loss_validation_labels": {}}
+            "boosting_iterations": {}, "loss_history": [], "loss_validation_labels": {},
+            "validation_used_for_fit": {}, "estimator_settings": {}}
     validation_month = pd.Timestamp(validation_month) if validation_month is not None else None
     if validation_month is not None and (validation_month.day != 1 or validation_month < pd.Timestamp(window[2])):
         raise ValueError("Use a first-of-month validation date on or after label_cutoff.")
     for task, model in zip(("complaint", "rodent"), models):
+        validation = {}
+        if validation_month is not None:
+            validation_window = (validation_month, validation_month, validation_month + pd.DateOffset(months=3))
+            validation["X_val"], validation["y_val"] = prepare_data(
+                final_dir, static_features, validation_window, task, max_lots=max_lots)
+            info["loss_validation_labels"][task] = np.isfinite(validation["y_val"]).sum(axis=0).tolist()
         X, y = prepare_data(final_dir, static_features, window, task, training=True, max_lots=max_lots)
         info["training_rows"][task] = len(X)
         info["training_labels"][task] = np.isfinite(y).sum(axis=0).tolist()
         info["feature_columns"][task] = X.columns.tolist()
         try:
-            model.fit(X, y)
+            model.fit(X, y, **validation)
         except NotImplementedError as exc:
             raise NotImplementedError(f"{type(model).__name__}.fit is not implemented; "
                                       "implement the model before running real evaluation.") from exc
         estimator = getattr(model, "model_", None)
+        info["estimator_settings"][task] = repr(estimator)
         iterations = getattr(estimator, "n_iter_", None)
         info["boosting_iterations"][task] = int(iterations) if iterations is not None else None
+        info["validation_used_for_fit"][task] = bool(getattr(model, "validation_used_", False))
         info["loss_history"].extend(collect_loss_history(model, X, y, task, "train").to_dict("records"))
         del X, y
-        if validation_month is not None:
-            validation_window = (validation_month, validation_month, validation_month + pd.DateOffset(months=3))
-            X, y = prepare_data(final_dir, static_features, validation_window, task, max_lots=max_lots)
-            info["loss_validation_labels"][task] = np.isfinite(y).sum(axis=0).tolist()
-            info["loss_history"].extend(collect_loss_history(model, X, y, task, "validation").to_dict("records"))
-            del X, y
+        if validation:
+            info["loss_history"].extend(collect_loss_history(
+                model, validation["X_val"], validation["y_val"], task, "validation").to_dict("records"))
+            validation.clear()
         LOGGER.info("%s: fitted %s boosting iterations", task, info["boosting_iterations"][task])
     return models, info
 
@@ -250,8 +258,13 @@ def main(
                 row.update(mae=mean_absolute_error(observed, forecast),
                            rmse=float(np.sqrt(mean_squared_error(observed, forecast))))
             else:
+                threshold = float(getattr(models[1], "threshold_", .5))
+                decisions = forecast >= threshold
                 row.update(n_positive=int(observed.sum()), brier=brier_score_loss(observed, forecast),
-                           log_loss=log_loss(observed, np.column_stack([1 - forecast, forecast]), labels=[0, 1]))
+                           log_loss=log_loss(observed, np.column_stack([1 - forecast, forecast]), labels=[0, 1]),
+                           threshold=threshold, precision=precision_score(observed, decisions, zero_division=0),
+                           recall=recall_score(observed, decisions, zero_division=0),
+                           f1=f1_score(observed, decisions, zero_division=0))
                 if len(np.unique(observed)) == 2:
                     row.update(roc_auc=roc_auc_score(observed, forecast),
                                average_precision=average_precision_score(observed, forecast))
@@ -259,7 +272,8 @@ def main(
                     row.update(roc_auc=np.nan, average_precision=np.nan, reason="Only one observed class")
             rows.append(row)
     metrics = pd.DataFrame(rows).reindex(columns=["task", "horizon", "n_rows", "coverage", "mae", "rmse",
-        "n_positive", "brier", "log_loss", "roc_auc", "average_precision", "reason", "run_label"])
+        "n_positive", "brier", "log_loss", "roc_auc", "average_precision", "threshold", "precision",
+        "recall", "f1", "reason", "run_label"])
     predictions.to_parquet(output_dir / "predictions.parquet", index=False)
     evaluation.to_parquet(output_dir / "evaluation.parquet", index=False)
     metrics.to_csv(output_dir / "metrics.csv", index=False)
@@ -271,6 +285,7 @@ def main(
                 **training, "stride_months": 3, "prediction_rows": len(predictions),
                 "dynamic_features": {"complaint": COMPLAINT_FEATURES, "rodent": RODENT_FEATURES},
                 "static_features": static_features,
+                "rodent_threshold": float(getattr(models[1], "threshold_", .5)),
                 "model_files": model_files, "library_versions": versions,
                 "model_classes": [type(model).__name__ for model in models]}
     (output_dir / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -289,7 +304,7 @@ if __name__ == "__main__":
     parser.add_argument("--label-cutoff", type=date.fromisoformat, required=True)
     parser.add_argument("--predict-month", type=date.fromisoformat, required=True)
     parser.add_argument("--validation-month", type=date.fromisoformat,
-                        help="Loss-curve validation origin; defaults to predict-month minus three if after label-cutoff")
+                        help="Time-validation origin for early stopping and rat threshold selection; defaults to predict-month minus three if on or after label-cutoff")
     parser.add_argument("--max-lots", type=int, help="Fixed random BBL cohort, seed 42; omit for all BBLs")
     parser.add_argument("--static-features", nargs="*", default=DEFAULT_STATIC)
     args = parser.parse_args()

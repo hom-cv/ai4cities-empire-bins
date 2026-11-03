@@ -14,11 +14,13 @@ def collect_loss_history(model, X: pd.DataFrame, y: np.ndarray, task: str, split
     """Evaluate fitted boosting stages on observed targets, one horizon at a time."""
     estimator = getattr(model, "model_", None)
     method = "staged_predict" if task == "complaint" else "staged_predict_proba"
+    squared_error = task == "complaint" and getattr(estimator, "loss", "poisson") == "squared_error"
+    loss_name = "rmse" if squared_error else "half_poisson_deviance" if task == "complaint" else "log_loss"
     n_labels = int(np.isfinite(y).sum())
     reason = "No observed labels" if not n_labels else "No staged predictions (constant or unsupported estimator)"
     if not n_labels or not hasattr(estimator, method):
         return pd.DataFrame([dict(task=task, split=split, iteration=np.nan, loss=np.nan,
-                                  n_labels=n_labels, reason=reason)])
+                                  n_labels=n_labels, reason=reason, loss_name=loss_name)])
     values = np.asarray(X, dtype=np.float32)
     totals = {}
     for j in range(3):
@@ -30,13 +32,17 @@ def collect_loss_history(model, X: pd.DataFrame, y: np.ndarray, task: str, split
         features[:, :-1], features[:, -1] = values[valid], j + 1
         target = y[valid, j]
         for iteration, prediction in enumerate(getattr(estimator, method)(features), 1):
-            if task == "complaint":
+            if squared_error:
+                loss = np.square(target - np.maximum(prediction, 0)).sum()
+            elif task == "complaint":
                 loss = .5 * mean_poisson_deviance(target, np.maximum(prediction, np.finfo(float).eps)) * len(target)
             else:
                 loss = log_loss(target, prediction, labels=estimator.classes_, normalize=False)
             totals[iteration] = totals.get(iteration, 0.) + loss
-    return pd.DataFrame([dict(task=task, split=split, iteration=iteration, loss=loss / n_labels,
-                               n_labels=n_labels, reason="") for iteration, loss in totals.items()])
+    return pd.DataFrame([dict(task=task, split=split, iteration=iteration,
+                               loss=np.sqrt(loss / n_labels) if squared_error else loss / n_labels,
+                               n_labels=n_labels, reason="", loss_name=loss_name)
+                         for iteration, loss in totals.items()])
 
 
 def plot_loss_curves(history: pd.DataFrame, output_dir: Path, *, title: str = "Project models") -> Path:
@@ -46,6 +52,9 @@ def plot_loss_curves(history: pd.DataFrame, output_dir: Path, *, title: str = "P
     figure, axes = plt.subplots(1, 2, figsize=(12, 4), layout="constrained")
     for axis, task, label in zip(axes, ("complaint", "rodent"), ("Half Poisson deviance", "Log loss")):
         rows = history[history.task == task]
+        if len(rows) and "loss_name" in rows:
+            label = {"rmse": "RMSE", "half_poisson_deviance": "Half Poisson deviance",
+                     "log_loss": "Log loss"}[rows.loss_name.iloc[0]]
         plotted = []
         for split, name, color in (("train", "Fit inputs", "#207d92"),
                                     ("validation", "Time validation", "#d87539")):

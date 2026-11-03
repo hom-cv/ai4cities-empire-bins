@@ -37,6 +37,18 @@ class LossCurveTests(unittest.TestCase):
         np.testing.assert_allclose(history.loss, [-np.log(.5), -np.log(.9)])
         self.assertEqual(history.n_labels.tolist(), [5, 5])
 
+    def test_squared_error_curve_reports_rmse(self):
+        class Stages:
+            loss = 'squared_error'
+
+            def staged_predict(self, X):
+                yield np.full(len(X), 2.)
+                yield np.ones(len(X))
+        history = visualize.collect_loss_history(
+            SimpleNamespace(model_=Stages()), self.X, self.y, 'complaint', 'validation')
+        np.testing.assert_allclose(history.loss, [1, 0])
+        self.assertEqual(set(history.loss_name), {'rmse'})
+
     def test_constant_model_and_missing_labels_have_no_invented_curve(self):
         for model, y, expected in ((SimpleNamespace(model_=None), self.y, "staged"),
                                    (SimpleNamespace(), np.full((2, 3), np.nan), "observed")):

@@ -20,9 +20,11 @@ class ComplaintDouble:
     def __init__(self, estimator=None):
         self.estimator = estimator
 
-    def fit(self, X, y):
+    def fit(self, X, y, *, X_val=None, y_val=None):
         self.feature_names_in_ = X.columns.to_numpy()
         self.values_ = np.nanmean(y, axis=0)
+        self.validation_index_ = X_val.index.copy() if X_val is not None else None
+        self.validation_targets_ = y_val.copy() if y_val is not None else None
         return self
 
     def predict(self, X):
@@ -199,6 +201,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(len(result), 3)
         metrics = pd.read_csv(output / "metrics.csv")
         self.assertEqual(len(metrics), 6)
+        self.assertTrue({'precision', 'recall', 'f1', 'threshold'} <= set(metrics.columns))
         np.testing.assert_allclose(metrics.loc[metrics.task == "complaint", "mae"], [4.5, 4.5, 4.5])
         self.assertTrue(metrics.loc[metrics.task == "rodent", "roc_auc"].isna().all())
         self.assertTrue((output / "predictions.parquet").exists())
@@ -254,6 +257,12 @@ class MainTests(unittest.TestCase):
         metadata = json.loads((output / "run.json").read_text())
         self.assertEqual(metadata["loss_validation_month"], "2025-06-01")
         self.assertEqual(metadata["loss_validation_labels"]["complaint"], [3, 3, 3])
+        for filename in metadata["model_files"].values():
+            model = joblib.load(output / filename)
+            self.assertIsNotNone(model.validation_index_)
+            self.assertEqual(set(model.validation_index_.get_level_values("month")),
+                             {pd.Timestamp("2025-06-01")})
+            self.assertEqual(model.validation_targets_.shape, (3, 3))
         with self.assertRaises(ValueError):
             pipeline.main(self.root, self.static,
                 (date(2024, 12, 1), date(2025, 3, 1), date(2025, 6, 1)), date(2025, 9, 1),
