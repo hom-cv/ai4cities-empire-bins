@@ -1,43 +1,110 @@
-# Map data format (`frontend/public/data/areas.geojson`)
+# Frontend model data
 
-The map reads one GeoJSON file. Whatever produces it (the mock script now, the real tract summary later) must follow this format, so the frontend and the pipeline can change independently.
+The map displays the complaint and rat model outputs separately for each of the
+three future calendar months. It does not blend them into a bin placement score.
+The former synthetic score sliders are no longer used.
 
-## File
+## Files
 
-A GeoJSON `FeatureCollection` with one feature per area (census tract for now), plus a `meta` object:
+- `frontend/public/data/areas.geojson`: 2,325 official NYC 2020 census tract
+  geometries, with Census GEOIDs, tract names, boroughs, and neighborhood labels.
+  Source: [NYC Open Data](https://data.cityofnewyork.us/City-Government/2020-Census-Tracts/63ge-mke6),
+  retrieved November 8, 2026. All geometries were identical to those previously
+  used by the mock map; synthetic properties have been removed.
+- `frontend/public/data/forecast.json.gz`: generated locally and ignored by Git.
+  A compact table with one row per mapped BBL and the model's six original prediction fields,
+  PLUTO location/address/residential units, and observed twelve-month context.
+  A BBL identifies a tax lot and may include multiple buildings.
 
-| `meta` field | Type | Meaning |
-|---|---|---|
-| `mock` | bool | `true` for fake data; the legend says so |
-| `unit` | string | `tract`, `block` or `grid` |
-| `as_of_month` | string `YYYY-MM` | Last complete month of data used |
-| `generated` | string `YYYY-MM-DD` | When the file was made |
-| `note` | string | Optional free text |
+## Export a model run
 
-## Feature properties
-
-| Property | Type | Range | Meaning |
-|---|---|---|---|
-| `area_id` | string | | Unique id (2020 tract GEOID for real data) |
-| `name` | string | | Label shown on hover, e.g. "Tract 312, Brooklyn" |
-| `borough` | string | | Borough name |
-| `need` | number | 0–1 | Sanitation need score, scaled citywide |
-| `pressure` | number | 0–1 | Waste pressure score, scaled citywide |
-| `feasibility` | number | 0–1 | Deployment feasibility score, scaled citywide |
-| `complaints_12m` | integer | ≥ 0 | Core 311 sanitation complaints, last 12 months |
-| `rat_inspections_12m` | integer | ≥ 0 | DOHMH initial inspections, last 12 months |
-| `rat_active_rate_12m` | number or null | 0–1 | Share of those inspections finding rats; null if none |
-| `res_units` | integer | ≥ 0 | Residential units (PLUTO) |
-
-Rules:
-- The three scores are already scaled 0–1 (for example as citywide percentiles); higher always means "more reason to place a bin here".
-- The map computes the final score in the browser from the slider weights: `(w_need·need + w_pressure·pressure + w_feasibility·feasibility) / (sum of weights)`, then colors areas by rank.
-- Missing values are `null`, never `0`.
-- Geometry in WGS84 (longitude, latitude), simplified so the file stays under about 5 MB.
-
-## Making a test file
+From the repository root, using Python with pandas and PyArrow installed:
 
 ```bash
-python data-pipeline/make_mock_areas.py                               # fake grid over NYC
-python data-pipeline/make_mock_areas.py --boundaries tracts.geojson   # real tract shapes, fake numbers
+python frontend/scripts/export_forecasts.py \
+  --predictions models/output/citywide-2026-09/predictions.parquet \
+  --run models/output/citywide-2026-09/run.json \
+  --final-dir data-pipeline/data/build
+```
+
+The local `models/.venv/bin/python` environment has these dependencies. Model
+implementations are on the `model` branch (`6e75b48`). The fitted models and
+historical evaluation were recovered from the existing `initial-5000` output
+stash without applying or deleting that stash. Those models were trained on a
+fixed sample of 5,000 BBLs; they have not been retrained on the full city.
+
+The active export uses those fitted models to predict all 858,284 PLUTO lots at
+the September 2026 origin (October, November, and December forecasts). It maps
+857,347 lots; 937 lack usable coordinates. Of mapped lots, 76 lack a matching
+tract identifier and are excluded from tract aggregates and drill-down. Model evaluation
+is the original July–September 2026 held-out run and is labeled historical;
+there are no observed outcomes for the new forecast months in this snapshot.
+
+The inference used `models.main.prepare_data` for each task at
+`window=(2026-09-01, 2026-09-01, 2026-09-01)` with `max_lots=None` and the saved
+run's static feature order. Complaint `predict` and rat `predict_proba` were
+called on those inputs; the three positive-class probability columns were
+retained. Inference reused the fitted objects and did not train new estimators.
+
+The export is a single gzip-compressed JSON file (about 24 MB), with `schema: 1`,
+`meta`, `columns`, and `rows`. Column names occur once to avoid duplicating them
+for hundreds of thousands of lots. The browser decompresses the file with
+`DecompressionStream`, validates its rows, and draws only visible markers at
+zoom 14 or closer. No API server or partitioned-file hierarchy is needed.
+
+The exporter requires one unique BBL per row, a single origin matching
+`run.json`, finite nonnegative complaint counts, and probabilities in [0, 1].
+It joins PLUTO and the monthly panel at that origin without changing source data.
+PLUTO `pluto_bct2020` is converted from borough digit plus six-digit tract to
+Census GEOID using NYC county codes, then checked against the boundary IDs.
+Missing coordinates are counted and excluded; an unmatched tract remains null.
+Missing historical inspection rates remain null, never zero.
+
+Run metadata includes sampling, training dates, model classes, source hashes,
+and counts of mapped/unmapped rows. If the run directory (or its explicit `evaluation_source_run`) contains `metrics.csv`,
+its per-horizon evaluation is displayed with its own outcome month alongside the predictions. Model outputs
+and history are never presented as causal evidence of bin effectiveness or as
+curb-space eligibility. Rat evaluation covers only observed initial inspections.
+
+## Tract aggregates
+
+The map always displays official tract polygons, colored by the selected
+lot-average forecast for the selected month. Complaint totals in details are the sum of available
+lot forecasts; rat probabilities are the equal-weight mean of available lot
+probabilities. The latter is not the probability of any rat activity in a tract.
+Missing values are excluded independently for each output; no contributors
+means unavailable (gray), while true zero remains zero. Details show both
+aggregates and contributing counts out of mapped lots in the loaded cohort.
+These counts do not establish coverage of all buildings. Months are separate,
+not cumulative, and original lot predictions remain unchanged.
+
+Clicking a tract zooms to it and overlays only its PLUTO-assigned tax-lot dots.
+Tract polygons stay visible. The filter persists across metric and horizon
+changes; Back returns from a lot to its tract, then from the tract to the overview and hides dots. Tracts and lot dots share one palette and fixed numeric ranges across all
+months. Complaint breaks are 0.01, 0.02, 0.05, and 0.1 predicted complaints per
+lot per month; rat probability breaks are 10%, 20%, 30%, and 50%. A value equal
+to a break stays in the lower band. The highest complaint band is open-ended;
+probabilities extend to 100%. Missing values remain gray, distinct from zero.
+
+These rounded display ranges were chosen after inspecting all three horizons
+of the September 2026 run: lot complaint medians were about 0.0053, tract
+medians 0.014–0.015, and lot 99th percentiles 0.132–0.142. Rat probability lot
+medians were 9.3–10.1%, tract medians 14.2–15.4%, and lot 99th percentiles
+53.6–55.8%. They are descriptive ranges, not validated risk thresholds, and do
+not automatically change with month, selection, or a new export.
+
+Tract complaint shading uses the sum divided by contributing lots, matching
+individual forecast units; the sidebar retains totals. This is per tax lot,
+not per resident. Rat shading uses mean lot probability. Selected tracts fade
+to keep their lot dots visible. Unmapped and unmatched lots do not contribute to tract values.
+
+If the forecast export is absent or invalid, the map reports it and does not
+fall back to synthetic scores. The exported data is loaded at page refresh.
+
+## Checks
+
+```bash
+node --test frontend/tests/forecast.test.js
+python -m unittest discover -s frontend/tests -p 'test_*.py' -v
+npm --prefix frontend run build
 ```
