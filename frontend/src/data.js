@@ -18,11 +18,11 @@ export async function loadForecast(signal) {
 
 export async function loadBoundaries(signal) {
   const data = await (await fetchData('areas.geojson', signal)).json();
-  if (data?.type !== 'FeatureCollection' || !data.features?.length) throw new Error('No tract boundaries supplied.');
+  if (data?.type !== 'FeatureCollection' || !Array.isArray(data.features) || !data.features.length) throw new Error('No tract boundaries supplied.');
   const ids = new Set();
   for (const feature of data.features) {
-    const id = feature.properties?.area_id;
-    if (!/^36\d{9}$/.test(id) || ids.has(id) || !['Polygon', 'MultiPolygon'].includes(feature.geometry?.type)) {
+    const id = feature?.properties?.area_id;
+    if (typeof id !== 'string' || !/^36\d{9}$/.test(id) || ids.has(id) || !['Polygon', 'MultiPolygon'].includes(feature.geometry?.type)) {
       throw new Error('Tract boundaries contain invalid or duplicate geographic IDs or geometry.');
     }
     ids.add(id);

@@ -49,8 +49,7 @@ retained. Inference reused the fitted objects and did not train new estimators.
 The export is a single gzip-compressed JSON file (about 24 MB), with `schema: 1`,
 `meta`, `columns`, and `rows`. Column names occur once to avoid duplicating them
 for hundreds of thousands of lots. The browser decompresses the file with
-`DecompressionStream`, validates its rows, and draws only visible markers at
-zoom 14 or closer. No API server or partitioned-file hierarchy is needed.
+`DecompressionStream`, validates its rows, and draws only visible markers within the selected tract. No API server or partitioned-file hierarchy is needed.
 
 The exporter requires one unique BBL per row, a single origin matching
 `run.json`, finite nonnegative complaint counts, and probabilities in [0, 1].

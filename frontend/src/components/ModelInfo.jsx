@@ -1,23 +1,21 @@
 import React from 'react';
-import { METRICS, targetMonth } from '../forecast.js';
+import { formatCount, METRICS, targetMonth } from '../forecast.js';
 import { Facts } from './Facts.jsx';
 import { Note } from './Note.jsx';
 import { Disclosure } from './Disclosure.jsx';
-
-const count = (n) => n.toLocaleString();
 
 function Validation({ state }) {
   const { forecast, metric, horizon } = state;
   if (!forecast) return null;
   const meta = forecast.meta;
   const task = METRICS[metric].task;
-  const row = meta.evaluation?.find((r) => r.task === task && r.horizon === horizon);
+  const row = (Array.isArray(meta.evaluation) ? meta.evaluation : []).find((r) => r.task === task && r.horizon === horizon);
   return <Note as="div" id="validation">
     <h2>{meta.evaluation_origin === meta.predict_month ? 'Held-out evaluation' : 'Historical held-out evaluation'}</h2>
     <p>Outcome month: {targetMonth(meta.evaluation_origin, horizon)}</p>
     {row ? <>
       <Facts entries={[
-        ['Observed labels', count(row.n_rows)], ['Label coverage', `${(row.coverage * 100).toFixed(2)}%`],
+        ['Observed labels', formatCount(row.n_rows)], ['Label coverage', Number.isFinite(row.coverage) ? `${(row.coverage * 100).toFixed(2)}%` : 'Unavailable'],
         ...(metric === 'rats' ? [['Brier score', row.brier?.toFixed(3)], ['ROC AUC', row.roc_auc?.toFixed(3)]]
           : [['MAE (complaints)', row.mae?.toFixed(3)], ['RMSE (complaints)', row.rmse?.toFixed(3)]]),
       ]} />
@@ -40,8 +38,8 @@ export function ModelInfo({ state }) {
       <Note as="div" id="provenance">{meta ? <>
         <Facts entries={[
           ['Forecast origin', meta.predict_month],
-          ['Mapped lots', state.forecast ? count(state.forecast.rows.length) : 'Unavailable'],
-          ['Training cohort', meta.training_max_lots ? `${count(meta.training_max_lots)} lots` : 'All available lots'],
+          ['Mapped lots', formatCount(state.forecast.rows.length)],
+          ['Training cohort', meta.training_max_lots ? `${formatCount(meta.training_max_lots)} lots` : 'All available lots'],
           ['Unmapped / no tract', `${meta.unmapped_rows ?? '—'} / ${meta.unmatched_tract_rows ?? '—'}`],
         ]} />
         <Note>PLUTO lots · NYC census tracts · model forecasts{meta.max_lots ? ' · sampled run' : ''}.</Note>

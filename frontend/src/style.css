@@ -2,7 +2,6 @@
 :root {
   --green: #194e43;
   --green-2: #3f8f7a;
-  --gold: #e0a92e;
   --ink: #13261f;
   --muted: #55665f;
   --line: rgba(19, 38, 31, 0.1);
@@ -12,6 +11,10 @@
   --glass-shadow: 0 12px 32px rgba(16, 40, 33, 0.16), 0 2px 6px rgba(16, 40, 33, 0.08);
   --blur: blur(18px) saturate(170%);
   --radius: 20px;
+  --sidebar-width: 340px;
+  --sidebar-inset: 16px;
+  --scroll-thumb: rgba(25, 78, 67, 0.28);
+  --scroll-thumb-hover: rgba(25, 78, 67, 0.5);
 
   --font-head: 'Montserrat', system-ui, sans-serif;
   --font-body: 'Noto Sans', system-ui, sans-serif;
@@ -25,6 +28,8 @@ body.basemap-dark {
   --glass-bg: rgba(20, 32, 28, 0.62);
   --glass-border: rgba(255, 255, 255, 0.12);
   --green: #7fd1b9;
+  --scroll-thumb: rgba(127, 209, 185, 0.35);
+  --scroll-thumb-hover: rgba(127, 209, 185, 0.5);
 }
 
 * { box-sizing: border-box; }
@@ -59,17 +64,15 @@ body {
 
 /* Static map/sidebar layout; panel styling belongs to React components. */
 .map-sidebar {
-  position: fixed; inset: 16px auto 16px 16px; width: 340px;
+  position: fixed; inset: var(--sidebar-inset) auto var(--sidebar-inset) var(--sidebar-inset); width: var(--sidebar-width);
   display: flex; flex-direction: column; gap: 12px; z-index: 1000;
   overflow-anchor: none; scrollbar-width: thin;
-  scrollbar-color: rgba(25, 78, 67, 0.28) transparent;
+  scrollbar-color: var(--scroll-thumb) transparent;
 }
 .map-sidebar::-webkit-scrollbar { width: 5px; height: 5px; }
 .map-sidebar::-webkit-scrollbar-track { background: transparent; }
-.map-sidebar::-webkit-scrollbar-thumb { background: rgba(25, 78, 67, 0.28); border-radius: 999px; }
-.map-sidebar::-webkit-scrollbar-thumb:hover { background: rgba(25, 78, 67, 0.5); }
-body.basemap-dark .map-sidebar { scrollbar-color: rgba(127, 209, 185, 0.35) transparent; }
-body.basemap-dark .map-sidebar::-webkit-scrollbar-thumb { background: rgba(127, 209, 185, 0.35); }
+.map-sidebar::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; }
+.map-sidebar::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); }
 @media (max-width: 720px) {
   .map-sidebar {
     inset: auto 10px 10px; width: auto; height: calc(44dvh - 20px);

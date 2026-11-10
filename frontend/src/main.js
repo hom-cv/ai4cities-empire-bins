@@ -3,7 +3,7 @@ import './style.css';
 import { initMap } from './map/initMap.js';
 import { createMapNavigation } from './map/navigation.js';
 import { initUI } from './renderUI.jsx';
-import { createForecastLayers } from './layers/index.js';
+import { createForecastLayers } from './layers/scoreLayer.js';
 import { createAppState, reduceApp, createViewSelector } from './state.js';
 import { loadForecast, loadBoundaries } from './data.js';
 
@@ -20,7 +20,7 @@ const ui = initUI(document.querySelector('.map-sidebar'), {
     if (change.metric) dispatch({ type: 'SET_METRIC', metric: change.metric });
     if (change.horizon) dispatch({ type: 'SET_HORIZON', horizon: change.horizon });
   },
-  onBackToTracts: () => dispatch({ type: 'BACK' }),
+  onBack: () => dispatch({ type: 'BACK' }),
   onSelectLot: (bbl) => dispatch({ type: 'SELECT_LOT', bbl }),
   onRetry: () => {
     for (const [name, asset] of Object.entries(state.assets)) if (asset.status === 'error') loadAsset(name);
@@ -30,6 +30,7 @@ const ui = initUI(document.querySelector('.map-sidebar'), {
 function render() {
   const view = selectView(state);
   document.body.classList.toggle('basemap-dark', state.basemap === 'dark');
+  map.getContainer().setAttribute('aria-busy', String(view.isLoading));
   layers.render(view);
   ui.render(view);
 }

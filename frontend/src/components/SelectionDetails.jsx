@@ -1,12 +1,10 @@
 import { LotList } from './SelectionDetails.styles.js';
 import React from 'react';
 import Button from '@mui/material/Button';
-import { METRICS, formatValue, valueFor, tractMapValue, rankedLots } from '../forecast.js';
+import { formatCount, METRICS, formatValue, valueFor, tractMapValue, rankedLots } from '../forecast.js';
 import { Facts } from './Facts.jsx';
 import { Note } from './Note.jsx';
 import { Disclosure } from './Disclosure.jsx';
-
-const count = (n) => n.toLocaleString();
 
 export function SelectionDetails({ state, onSelectLot }) {
   const { selected, forecast, tractIndex, aggregates, metric, horizon } = state;
@@ -14,7 +12,7 @@ export function SelectionDetails({ state, onSelectLot }) {
   const p = selected.properties;
   if (selected.kind === 'tract') {
     const summary = aggregates.get(p.area_id);
-    const coverage = (m) => summary ? `${count(summary[m].count)} / ${count(summary.lots)} mapped lots` : 'No mapped lots';
+    const coverage = (m) => summary ? `${formatCount(summary[m].count)} / ${formatCount(summary.lots)} mapped lots` : 'No mapped lots';
     const ranked = forecast ? rankedLots(forecast, tractIndex.get(p.area_id) ?? [], metric, horizon) : [];
     return <>
       <h2>{p.name || `Tract ${p.area_id}`}</h2>
@@ -53,4 +51,3 @@ export function SelectionDetails({ state, onSelectLot }) {
     </Disclosure>
   </>;
 }
-

@@ -1,12 +1,12 @@
 
 # Empire Bin Planning
 
-An interactive map-based planning application for exploring geographic data in New York City. Built with Leaflet and Vite, the application features an interactive map, planning sidebar, configurable data layers, and a map legend.
+An interactive map-based planning application for exploring geographic data in New York City. Built with React, Material UI, Leaflet, and Vite, the application features an interactive map, planning sidebar, configurable data layers, and a map legend.
 
 ## Features
 
 - Interactive Leaflet map with an OpenStreetMap-based basemap
-- Layer controls for toggling geographic data layers
+- Basemap controls for light, dark, and street views
 - Sidebar for planning controls
 - Map legend for interpreting displayed layers
 - Modular architecture for map initialization, UI components, and data layers
@@ -15,6 +15,7 @@ An interactive map-based planning application for exploring geographic data in N
 ## Tech Stack
 
 - JavaScript (ES modules)
+- React and Material UI (Emotion styling)
 - Leaflet
 - Vite
 - OpenStreetMap
@@ -35,14 +36,18 @@ ai4cities-empire-bins/
 │   └── src/
 │       ├── main.js
 │       ├── style.css
+│       ├── state.js
+│       ├── forecast.js
+│       ├── data.js
+│       ├── renderUI.jsx
+│       ├── theme.js
 │       ├── layers/
-│       │   ├── index.js
 │       │   └── scoreLayer.js
 │       ├── map/
-│       │   └── initMap.js
-│       └── ui/
-│           ├── legend.js
-│           └── sidebar.js
+│       │   ├── initMap.js
+│       │   ├── navigation.js
+│       │   └── hover.js
+│       └── components/          # React components and adjacent .styles.js files
 └── vite.config.js
 ```
 
@@ -99,7 +104,8 @@ npm --prefix frontend run preview
 ### Model data and map layers
 
 The frontend displays model predictions by tax lot, with separate complaint and
-rat-probability outputs and three monthly horizons. The map shows tract complaint totals or mean lot-level rat probabilities.
+rat-probability outputs and three monthly horizons. Tract colors show mean complaints per lot or mean lot-level rat probabilities;
+complaint totals appear in the details.
 Click a tract to zoom in, inspect coverage, and reveal its tax-lot dots.
 
 See [the frontend data guide](docs/frontend-data.md) for the export command,

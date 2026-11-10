@@ -11,7 +11,7 @@ import { METRICS, HORIZONS, targetMonth } from '../forecast.js';
 import { SelectionDetails } from './SelectionDetails.jsx';
 import { ModelInfo } from './ModelInfo.jsx';
 
-export function Sidebar({ state, onChange, onBackToTracts, onSelectLot, onRetry }) {
+export function Sidebar({ state, onChange, onBack, onSelectLot, onRetry }) {
   return <Panel id="sidebar" className="glass panel" aria-label="Planning controls">
     <header className="brand">
       <div className="eyebrow">AI4C · Decision support</div><h1>Empire Bin Planning</h1>
@@ -31,7 +31,7 @@ export function Sidebar({ state, onChange, onBackToTracts, onSelectLot, onRetry 
           {HORIZONS.map((h) => <MenuItem key={h} value={h}>{h === 1 ? 'Next month' : `In ${h} months`}</MenuItem>)}
         </Select>
       </FormControl>
-      {state.focusedTract && <Button id="back-tracts" variant="outlined" size="small" onClick={onBackToTracts} sx={{ justifySelf: 'start' }}>
+      {state.focusedTract && <Button id="back-tracts" variant="outlined" size="small" onClick={onBack} sx={{ justifySelf: 'start' }}>
         {state.backLabel}
       </Button>}
       <Typography id="period" variant="caption" color="text.secondary">{targetMonth(state.forecast?.meta.predict_month, state.horizon)}</Typography>

@@ -1,4 +1,4 @@
-import { METRICS, HORIZONS, FORECAST_BREAKS, aggregateTracts, indexTracts, lotProperties } from './forecast.js';
+import { METRICS, HORIZONS, FORECAST_BREAKS, formatCount, aggregateTracts, indexTracts, lotProperties } from './forecast.js';
 
 const loadingAsset = () => ({ status: 'idle', request: 0, data: null, error: null });
 export function createAppState() {
@@ -78,12 +78,12 @@ export function createViewSelector() {
     const errors = Object.values(state.assets).filter((a) => a.status === 'error').map((a) => a.error);
     const pending = Object.values(state.assets).some((a) => ['idle', 'loading'].includes(a.status));
     const status = pending ? 'Loading map data…' : !forecast ? 'No model forecasts available.'
-      : focusedTract ? `${(asset.tractIndex.get(navigation.tract.area_id) ?? []).length.toLocaleString()} lots in this tract.`
+      : focusedTract ? `${formatCount((asset.tractIndex.get(navigation.tract.area_id) ?? []).length)} lots in this tract.`
         : state.assets.boundaries.status === 'ready' ? 'Select a tract to explore its lots.' : 'Tract boundaries unavailable.';
     return {
       ...state, forecast, focusedTract, selected, tractIndex: asset.tractIndex ?? empty,
       aggregates: aggregates.get(state.horizon) ?? empty, tractBreaks: FORECAST_BREAKS[state.metric],
-      status: [...errors, status].join(' '), canRetry: errors.length > 0 && !pending,
+      isLoading: pending, status: [...errors, status].join(' '), canRetry: errors.length > 0 && !pending,
       backLabel: navigation.kind === 'lot' ? '← Back to tract' : '← Back to full view',
     };
   };
