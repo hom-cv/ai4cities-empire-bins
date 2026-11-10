@@ -1,3 +1,4 @@
+import './map.css';
 import L from 'leaflet';
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
@@ -21,7 +22,7 @@ function streetBasemap(className) {
   });
 }
 
-export function initMap(containerId) {
+export function initMap(containerId, onBasemapChange = () => {}) {
   const map = L.map(containerId, {
     center: NYC_CENTER,
     zoom: 11,
@@ -47,7 +48,7 @@ export function initMap(containerId) {
     .addTo(map);
 
   // Tag the page so CSS can switch the glass panels to dark mode.
-  map.on('baselayerchange', (e) => document.body.classList.toggle('basemap-dark', e.layer === dark));
+  map.on('baselayerchange', (e) => onBasemapChange(e.layer === dark ? 'dark' : e.layer === streets ? 'streets' : 'light'));
 
   return { map, layerControl };
 }

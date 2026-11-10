@@ -1,10 +1,15 @@
-export const METRICS = {
-  complaints: { label: 'Predicted core sanitation complaints', family: 'sr_core_count', unit: 'complaints' },
-  rats: { label: 'Predicted rat activity probability', family: 'rat_active_probability', unit: 'probability' },
-};
+export const HORIZONS = Object.freeze([1, 2, 3]);
+export const METRICS = Object.freeze({
+  complaints: Object.freeze({ label: 'Core sanitation complaints', family: 'sr_core_count', task: 'complaint',
+    lotLabel: 'Predicted core complaints', tractLabel: 'Complaints per lot (map)', legendLabel: 'Predicted complaints per lot',
+    hoverLot: 'predicted complaints', hoverTract: 'complaints per lot', unit: 'complaints', upperBound: Infinity }),
+  rats: Object.freeze({ label: 'Rat activity probability', family: 'rat_active_probability', task: 'rodent',
+    lotLabel: 'Predicted rat activity', tractLabel: 'Average rat probability', legendLabel: 'Rat probability · tracts & lots',
+    hoverLot: 'rat probability', hoverTract: 'mean rat probability', unit: 'probability', upperBound: 1 }),
+});
 
 export function valueFor(properties, metric, horizon) {
-  return properties?.[`pred_${METRICS[metric].family}_next_${horizon}m`] ?? null;
+  return properties?.[forecastColumn(metric, horizon)] ?? null;
 }
 
 export function formatValue(value, metric) {
@@ -34,7 +39,7 @@ export function validateForecast(data) {
   if (data.meta.mock !== false) throw new Error('Synthetic predictions cannot be loaded as model results.');
   if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(data.meta.predict_month)) throw new Error('Missing prediction month.');
   const columns = Object.fromEntries(data.columns.map((name, index) => [name, index]));
-  const predictionFields = Object.keys(METRICS).flatMap((metric) => [1, 2, 3].map((h) => forecastColumn(metric, h)));
+  const predictionFields = Object.keys(METRICS).flatMap((metric) => HORIZONS.map((h) => forecastColumn(metric, h)));
   if (new Set(data.columns).size !== data.columns.length ||
       ['bbl', 'tract_id', 'latitude', 'longitude', ...predictionFields].some((name) => columns[name] === undefined)) {
     throw new Error('Missing or duplicate forecast columns.');
@@ -70,13 +75,6 @@ export function indexTracts(data) {
     result.get(id).push(row);
   }
   return result;
-}
-
-export function colorFor(value, metric, max) {
-  if (value === null) return '#b1b8b5';
-  const t = metric === 'rats' ? value : (max > 0 ? value / max : 0);
-  const low = [243, 236, 210], high = [25, 78, 67];
-  return `rgb(${low.map((c, i) => Math.round(c + (high[i] - c) * Math.min(1, Math.max(0, t)))).join(',')})`;
 }
 
 // Tract membership follows PLUTO's geographic ID, not the map viewport.
@@ -127,4 +125,22 @@ export function tractMapValue(summary, metric) {
   const aggregate = summary?.[metric];
   if (!aggregate?.count || aggregate.value === null) return null;
   return metric === 'complaints' ? aggregate.value / aggregate.count : aggregate.value;
+}
+
+export function forecastBands(metric) {
+  const cuts = [...FORECAST_BREAKS[metric], METRICS[metric].upperBound];
+  const number = (value) => value.toLocaleString(undefined, { maximumSignificantDigits: 4 });
+  const format = (value) => metric === 'rats' ? `${number(value * 100)}%` : number(value);
+  return cuts.map((upper, index) => ({
+    color: TRACT_COLORS[index],
+    label: !Number.isFinite(upper) ? `> ${format(cuts[index - 1])}`
+      : index ? `> ${format(cuts[index - 1])} – ${format(upper)}` : `0 – ${format(upper)}`,
+  }));
+}
+
+export function rankedLots(forecast, rows, metric, horizon, limit = 10) {
+  const column = forecast.columnIndex[forecastColumn(metric, horizon)];
+  return rows.filter((row) => row[column] !== null).slice()
+    .sort((a, b) => b[column] - a[column] || String(a[forecast.columnIndex.bbl]).localeCompare(String(b[forecast.columnIndex.bbl])))
+    .slice(0, limit).map((row) => lotProperties(forecast, row));
 }

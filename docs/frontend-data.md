@@ -104,7 +104,34 @@ fall back to synthetic scores. The exported data is loaded at page refresh.
 ## Checks
 
 ```bash
-node --test frontend/tests/forecast.test.js
+node --test frontend/tests/*.test.js
 python -m unittest discover -s frontend/tests -p 'test_*.py' -v
 npm --prefix frontend run build
 ```
+
+## State and component ownership
+
+`src/state.js` owns navigation (`overview → tract → lot`), metric/horizon,
+basemap, and each asset's `idle → loading → ready/error` lifecycle. All map and
+sidebar actions use the reducer; Back moves exactly one level and lot selection
+must belong to the focused tract. Requests carry monotonically increasing IDs,
+so late responses cannot overwrite a newer request. Retry reloads failed assets
+and returns to the overview. A selector derives sidebar/map props and caches
+aggregates by forecast identity and horizon; these props are not mutable state.
+
+`src/data.js` handles transport and validation. `src/map/navigation.js` owns
+camera effects and derives padding from the actual sidebar bounds.
+`src/map/hover.js` owns idle/hovered/moving interaction, restores styles, and
+suppresses hovers according to navigation. The app disposes requests, React
+roots, and map listeners during hot reload. Basemap selection drives both CSS
+and the Material UI theme without a second observer-owned state.
+
+`src/forecast.js` is the source for metric definitions, columns, horizons,
+aggregation, ranking, numeric ranges, and legend bands. Sidebar composition lives
+in `components/Sidebar.jsx`; selection details, model information, and shared components
+live alongside it as PascalCase React components. `renderUI.jsx` mounts the sidebar
+and legend in one React tree; `theme.js` owns the Material UI themes. Component
+styles use MUI `styled()` in adjacent `Component.styles.js` files; global layout and Leaflet styles
+remain in CSS. Accordion expansion stays local to Material UI; selection
+changes reset selection-specific disclosures while metric/horizon changes retain
+them.

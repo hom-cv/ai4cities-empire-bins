@@ -1,0 +1,63 @@
+/* ---------- Map fills the screen ---------- */
+#map { position: fixed; inset: 0; background: #e9ecea; }
+.leaflet-container { font-family: var(--font-body); }
+.basemap-light-tiles { filter: grayscale(1) brightness(1.06); }
+.basemap-dark-tiles { filter: grayscale(1) invert(1) brightness(0.85); }
+
+/* ---------- Leaflet controls as glass ---------- */
+.leaflet-top.leaflet-right { top: 6px; right: 6px; }
+.leaflet-bottom.leaflet-right { bottom: 6px; right: 6px; }
+
+.leaflet-control-layers,
+.leaflet-bar {
+  background: var(--glass-bg) !important;
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-shadow) !important;
+  border-radius: 16px !important;
+  color: var(--ink);
+}
+.leaflet-control-layers-expanded { padding: 12px 16px; font-size: 13.5px; }
+.leaflet-control-layers-base::before,
+.leaflet-control-layers-overlays::before {
+  display: block; margin-bottom: 6px;
+  font: 700 11px var(--font-head); letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--muted);
+}
+.leaflet-control-layers-base::before { content: 'Basemap'; }
+.leaflet-control-layers-overlays:empty { display: none; }
+.leaflet-control-layers-separator { border-top-color: var(--line); margin: 10px -16px; }
+.leaflet-control-layers label { margin: 4px 0; cursor: pointer; }
+.leaflet-control-layers input { accent-color: var(--green); margin-right: 6px; }
+
+.leaflet-bar { overflow: hidden; }
+.leaflet-bar a {
+  width: 38px !important; height: 38px !important; line-height: 38px !important;
+  background: transparent; color: var(--ink); border-bottom-color: var(--line);
+  font-size: 20px;
+}
+.leaflet-bar a:hover { background: rgba(25, 78, 67, 0.1); color: var(--ink); }
+
+.leaflet-control-scale-line {
+  background: var(--glass-bg); border-color: var(--muted); color: var(--ink);
+  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+}
+.leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.6) !important;
+  backdrop-filter: blur(8px);
+  border-radius: 8px 0 0 0;
+  font-size: 10.5px;
+}
+
+@media (max-width: 720px) {
+  #map { inset: 0 0 44dvh; }
+  .leaflet-bottom.leaflet-right { bottom: 6px; }
+  .leaflet-control-layers-expanded { padding: 10px 12px; font-size: 12.5px; }
+}
+
+/* Keep zooms brief and hover cards immediate. */
+.leaflet-zoom-anim .leaflet-zoom-animated { transition-duration: 0.12s; }
+@media (prefers-reduced-motion: reduce) {
+  .leaflet-zoom-anim .leaflet-zoom-animated { transition-duration: 0.01s; }
+}

@@ -1,0 +1,15 @@
+.leaflet-tooltip.map-hover {
+  background: var(--glass-bg); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: 0 4px 14px rgba(16, 40, 33, 0.12);
+  padding: 10px 12px; font-size: 11px; line-height: 1.4;
+  width: max-content; max-width: 230px; white-space: normal; pointer-events: none;
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+}
+.leaflet-tooltip.map-hover::before { display: none; }
+
+.map-hover-type { font-size: 9px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.map-hover-name { margin: 3px 0 5px; font-family: var(--font-head); font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+.map-hover-value { color: var(--muted); }
+
+.leaflet-fade-anim .leaflet-tooltip.map-hover { transition: none; }
