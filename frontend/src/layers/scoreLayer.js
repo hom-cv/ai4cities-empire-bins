@@ -7,7 +7,52 @@ export function createForecastLayers(map, onSelect) {
   let points = L.layerGroup();
   let state = null;
 
+  const tooltip = L.tooltip({ className: 'map-hover', direction: 'top', offset: [0, -8], opacity: 1 });
+  let hoveredLayer = null;
+  let hoverStyle = null;
+
+  function clearHover() {
+    if (hoveredLayer && hoverStyle) hoveredLayer.setStyle(hoverStyle);
+    hoverStyle = null;
+    hoveredLayer = null;
+    tooltip.remove();
+  }
+
+  function hoverCard(type, name, value, metricLabel) {
+    const card = document.createElement('div');
+    for (const [className, text] of [
+      ['map-hover-type', type], ['map-hover-name', name],
+      ['map-hover-value', `${formatValue(value, state.metric)} · ${metricLabel}`],
+    ]) {
+      const line = document.createElement('div');
+      line.className = className;
+      line.textContent = text;
+      card.append(line);
+    }
+    return card;
+  }
+
+  function addHover(layer, enabled, content) {
+    layer.on('mouseover', (event) => {
+      clearHover();
+      if (!enabled() || event.originalEvent?.pointerType === 'touch') return;
+      hoveredLayer = layer;
+      hoverStyle = { color: layer.options.color, weight: layer.options.weight };
+      if (layer.getRadius) hoverStyle.radius = layer.getRadius();
+      layer.setStyle({
+        color: document.body.classList.contains('basemap-dark') ? '#b4e6d6' : '#194e43',
+        weight: 2.5,
+        ...(layer.getRadius ? { radius: layer.getRadius() + 2 } : {}),
+      });
+      tooltip.setLatLng(event.latlng).setContent(content()).addTo(map);
+    });
+    layer.on('mouseout', () => { if (hoveredLayer === layer) clearHover(); });
+    layer.on('click remove', clearHover);
+  }
+  map.on('movestart zoomstart', clearHover);
+
   function drawPoints() {
+    clearHover();
     map.removeLayer(points);
     points = L.layerGroup();
     if (!state?.forecast || !state.focusedTract) return;
@@ -27,9 +72,10 @@ export function createForecastLayers(map, onSelect) {
         color: state.selected?.properties.bbl === properties.bbl ? '#13261f' : '#fff',
         fillColor: tractColor(value, state.tractBreaks), fillOpacity: 0.85,
       });
-      const tooltip = document.createElement('span');
-      tooltip.textContent = `${properties.address || properties.bbl} · ${formatValue(value, state.metric)}`;
-      marker.bindTooltip(tooltip).on('click', () => onSelect({ kind: 'lot', properties }));
+      addHover(marker, () => !!state?.focusedTract && state.selected?.kind !== 'lot',
+        () => hoverCard(`Tax lot · BBL ${properties.bbl}`, properties.address || 'Address unavailable', value,
+          state.metric === 'rats' ? 'rat probability' : 'predicted complaints'));
+      marker.on('click', () => onSelect({ kind: 'lot', properties }));
       points.addLayer(marker);
     }
     points.addTo(map);
@@ -53,18 +99,17 @@ export function createForecastLayers(map, onSelect) {
         renderer,
         style: { color: '#46685c', fillColor: '#8a9f96', fillOpacity: 0.12, weight: 1 },
         onEachFeature(feature, layer) {
-          const tooltip = document.createElement('span');
-          tooltip.textContent = `${feature.properties.name} · click to explore tax lots`;
-          layer.bindTooltip(() => {
-            const count = state?.tractIndex.get(feature.properties.area_id)?.length;
-            const value = tractMapValue(state?.aggregates.get(feature.properties.area_id), state?.metric);
-            tooltip.textContent = `${feature.properties.name} · ${formatValue(value, state?.metric ?? 'complaints')} ${state?.metric === 'rats' ? 'mean rat probability' : 'predicted complaints per lot'} · ${count === undefined ? 'No forecast data' : `${count.toLocaleString()} mapped lots`} · click to explore`;
-            return tooltip;
-          }).on('click', () => onSelect({ kind: 'tract', properties: feature.properties, layer }));
+          addHover(layer, () => !!state && !state.focusedTract, () => {
+            const value = tractMapValue(state.aggregates.get(feature.properties.area_id), state.metric);
+            return hoverCard('Census tract', feature.properties.name, value,
+              state.metric === 'rats' ? 'mean rat probability' : 'complaints per lot');
+          });
+          layer.on('click', () => onSelect({ kind: 'tract', properties: feature.properties, layer }));
         },
       }).addTo(map);
     },
     render(nextState) {
+      clearHover();
       state = nextState;
       tracts?.setStyle((feature) => ({
         fillColor: tractColor(tractMapValue(state.aggregates.get(feature.properties.area_id), state.metric), state.tractBreaks),

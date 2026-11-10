@@ -1,7 +1,7 @@
 import 'leaflet/dist/leaflet.css';
 import './style.css';
 import { initMap } from './map/initMap.js';
-import { initSidebar } from './ui/sidebar.js';
+import { initSidebar } from './ui/sidebar.jsx';
 import { renderLegend } from './ui/legend.js';
 import { createForecastLayers } from './layers/index.js';
 import { validateForecast, indexTracts, aggregateTracts, FORECAST_BREAKS } from './forecast.js';
@@ -39,7 +39,10 @@ const sidebar = initSidebar(document.getElementById('sidebar'), {
   },
   onSelectLot(feature) {
     state.selected = { kind: 'lot', properties: feature.properties };
-    map.setView([feature.properties.latitude, feature.properties.longitude], 16);
+    const target = map.project([feature.properties.latitude, feature.properties.longitude]);
+    // Center the lot in the visible map area to the right of the desktop rail.
+    if (window.innerWidth > 720) target.x -= 186;
+    map.panTo(map.unproject(target));
     render();
     sidebar.revealSelection();
   },
@@ -49,9 +52,9 @@ function inspectTract(tract) {
   if (!state.focusedTract) overview = { center: map.getCenter(), zoom: map.getZoom() };
   state.focusedTract = tract;
   state.selected = tract;
-  map.fitBounds(tract.layer.getBounds(), {
-    paddingTopLeft: window.innerWidth < 720 ? [20, 20] : [370, 35],
-    paddingBottomRight: window.innerWidth < 720 ? [20, window.innerHeight * 0.5] : [35, 35],
+  map.fitBounds(tract.layer.getBounds().pad(0.12), {
+    paddingTopLeft: window.innerWidth <= 720 ? [35, 35] : [390, 35],
+    paddingBottomRight: [35, 35],
     maxZoom: 16,
   });
   render();
@@ -60,7 +63,6 @@ function inspectTract(tract) {
 
 let aggregateHorizon = null;
 function render() {
-  state.zoom = map.getZoom();
   if (state.forecast && aggregateHorizon !== state.horizon) {
     state.aggregates = aggregateTracts(state.forecast, state.tractIndex, state.horizon);
     aggregateHorizon = state.horizon;
@@ -91,8 +93,6 @@ async function loadForecast() {
   state.tractIndex = indexTracts(state.forecast);
   sidebar.setProvenance(state.forecast.meta);
 }
-
-map.on('zoomend', render);
 
 await Promise.all([
   layers.loadBoundaries().catch((error) => errors.push(error.message)),

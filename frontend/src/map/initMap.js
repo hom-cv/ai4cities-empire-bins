@@ -10,16 +10,15 @@ L.Icon.Default.mergeOptions({ iconUrl: markerIcon, iconRetinaUrl: markerIcon2x, 
 const NYC_CENTER = [40.7128, -73.95];
 const NYC_BOUNDS = L.latLngBounds([40.45, -74.3], [40.95, -73.65]);
 
-// ESRI basemaps are free to use for non-commercial purposes, but they don't allow attribution-free tiles like OSM does. So we use them only for the muted basemap + labels, and use OSM for the "Streets" option.
-const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services';
-const ESRI_ATTR = 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors';
-
-// Muted basemap + labels on top, so our data layers sit between them and stay readable.
-function canvasBasemap(base, labels) {
-  return L.layerGroup([
-    L.tileLayer(`${ESRI}/Canvas/${base}/MapServer/tile/{z}/{y}/{x}`, { attribution: ESRI_ATTR, maxZoom: 16 }),
-    L.tileLayer(`${ESRI}/Canvas/${labels}/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16, pane: 'labels' }),
-  ]);
+// Request native detail at close zooms; Retina uses the next tile level.
+function streetBasemap(className) {
+  return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxNativeZoom: 19,
+    maxZoom: 19,
+    detectRetina: true,
+    className,
+  });
 }
 
 export function initMap(containerId) {
@@ -31,19 +30,12 @@ export function initMap(containerId) {
     maxBounds: NYC_BOUNDS.pad(0.2),
     zoomControl: false,
     zoomSnap: 0.5,
+    wheelDebounceTime: 16,
   });
 
-  // Labels pane above data layers (overlayPane is 400) but below popups.
-  map.createPane('labels');
-  map.getPane('labels').style.zIndex = 450;
-  map.getPane('labels').style.pointerEvents = 'none';
-
-  const light = canvasBasemap('World_Light_Gray_Base', 'World_Light_Gray_Reference').addTo(map);
-  const dark = canvasBasemap('World_Dark_Gray_Base', 'World_Dark_Gray_Reference');
-  const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; OpenStreetMap contributors',
-    maxZoom: 19,
-  });
+  const light = streetBasemap('basemap-light-tiles').addTo(map);
+  const dark = streetBasemap('basemap-dark-tiles');
+  const streets = streetBasemap('basemap-street-tiles');
 
   // Add zoom and scale controls to the bottom right, so they don't overlap the sidebar.
   L.control.zoom({ position: 'bottomright' }).addTo(map);
