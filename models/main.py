@@ -13,17 +13,17 @@ import psutil
 import pyarrow as pa
 import pyarrow.dataset as ds
 import sklearn
+import lightgbm
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator
-from sklearn.metrics import (average_precision_score, brier_score_loss, f1_score, log_loss,
-                             mean_absolute_error, mean_squared_error, precision_score,
-                             recall_score, roc_auc_score)
+from sklearn.metrics import (accuracy_score, average_precision_score, brier_score_loss, f1_score,
+                             log_loss, precision_score, recall_score, roc_auc_score)
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from models.complaint_model import ComplaintForecaster
 from models.rodent_model import RatActivityForecaster
-from models.visualize import collect_loss_history, plot_evaluation, plot_loss_curves
+from models.visualize import collect_loss_history, plot_evaluation, plot_grouped_evaluation, plot_loss_curves
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_FINAL = Path(__file__).resolve().parents[2] / "data" / "data" / "final"
@@ -41,7 +41,7 @@ def prepare_data(
 ) -> tuple[pd.DataFrame, NDArray]:
     """Return one task's X (n,12*q+s) and y (n,3), with a three-month sample stride."""
     if int(pa.__version__.split(".")[0]) < 21:
-        raise RuntimeError("PyArrow >=21 is required for these Parquet files; use the ai4c-model environment.")
+        raise RuntimeError("PyArrow >=21 is required for these Parquet files; run pipenv sync.")
     start, end, cutoff = map(pd.Timestamp, window)
     if start > end or any(value.day != 1 for value in (start, end, cutoff)):
         raise ValueError("Use first-of-month dates with start <= end.")
@@ -94,6 +94,8 @@ def prepare_data(
             observed = samples[flags[j]].fillna(False).to_numpy(dtype=bool, copy=True)
             observed &= (samples.month + pd.DateOffset(months=h) <= cutoff).to_numpy()
             y[~observed, j] = np.nan
+        if task == "complaint":
+            y = np.where(np.isfinite(y), y > 0, np.nan)
         if training:
             observed = np.isfinite(y).any(axis=1)
             keep.loc[samples.index] = observed
@@ -152,7 +154,7 @@ def train_models(
                                       "implement the model before running real evaluation.") from exc
         estimator = getattr(model, "model_", None)
         info["estimator_settings"][task] = repr(estimator)
-        iterations = getattr(estimator, "n_iter_", None)
+        iterations = getattr(estimator, "best_iteration_", 0) or getattr(estimator, "n_iter_", None)
         info["boosting_iterations"][task] = int(iterations) if iterations is not None else None
         info["validation_used_for_fit"][task] = bool(getattr(model, "validation_used_", False))
         info["loss_history"].extend(collect_loss_history(model, X, y, task, "train").to_dict("records"))
@@ -175,21 +177,16 @@ def predict_models(
     parts = []
     for task, model in zip(("complaint", "rodent"), models):
         X, y = prepare_data(final_dir, static_features, window, task, max_lots=max_lots)
-        if task == "complaint":
-            values = np.asarray(model.predict(X), dtype=float)
-            if values.shape != (len(X), 3) or not np.isfinite(values).all() or (values < 0).any():
-                raise ValueError("Complaint predict must return finite non-negative counts shaped (n,3).")
-            family, prefix = "sr_core_count", "sr_core_count"
-        else:
-            probabilities = [np.asarray(proba, dtype=float) for proba in model.predict_proba(X)]
-            if len(probabilities) != 3:
-                raise ValueError("Rat predict_proba must return three (n,2) arrays, ordered [0,1].")
-            for proba in probabilities:
-                if (proba.shape != (len(X), 2) or not np.isfinite(proba).all()
-                        or (proba < 0).any() or (proba > 1).any() or not np.allclose(proba.sum(axis=1), 1)):
-                    raise ValueError("Rat probabilities must be finite (n,2) arrays summing to one per row.")
-            values = np.column_stack([proba[:, 1] for proba in probabilities])
-            family, prefix = "rat_active", "rat_active_probability"
+        probabilities = [np.asarray(proba, dtype=float) for proba in model.predict_proba(X)]
+        if len(probabilities) != 3:
+            raise ValueError(f"{task} predict_proba must return three (n,2) arrays, ordered [0,1].")
+        for proba in probabilities:
+            if (proba.shape != (len(X), 2) or not np.isfinite(proba).all()
+                    or (proba < 0).any() or (proba > 1).any() or not np.allclose(proba.sum(axis=1), 1)):
+                raise ValueError(f"{task} probabilities must be finite (n,2) arrays summing to one per row.")
+        values = np.column_stack([proba[:, 1] for proba in probabilities])
+        family, prefix = ("sr_core_any", "sr_core_probability") if task == "complaint" else (
+            "rat_active", "rat_active_probability")
         part = pd.DataFrame(index=X.index)
         for j, h in enumerate((1, 2, 3)):
             part[f"pred_{prefix}_next_{h}m"] = values[:, j]
@@ -231,7 +228,7 @@ def main(
         complaint_estimator, rodent_estimator, max_lots=max_lots, validation_month=validation_month)
     model_files = {"complaint": "complaint_model.joblib", "rodent": "rodent_model.joblib"}
     versions = {"python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__,
-                "scikit-learn": sklearn.__version__, "joblib": joblib.__version__}
+                "scikit-learn": sklearn.__version__, "lightgbm": lightgbm.__version__, "joblib": joblib.__version__}
     for (task, filename), model in zip(model_files.items(), models):
         model.feature_names_in_ = np.asarray(training["feature_columns"][task], dtype=object)
         model.n_features_in_ = len(model.feature_names_in_)
@@ -244,25 +241,24 @@ def main(
     predictions, evaluation = predict_models(models, final_dir, static_features, predict_month, max_lots=max_lots)
     rows = []
     for h in (1, 2, 3):
-        for task, prefix in (("complaint", "sr_core_count"), ("rodent", "rat_active_probability")):
-            family = "sr_core_count" if task == "complaint" else "rat_active"
+        for task, model, family, prefix in (
+                ("complaint", models[0], "sr_core_any", "sr_core_probability"),
+                ("rodent", models[1], "rat_active", "rat_active_probability")):
             truth = evaluation[f"y_{family}_next_{h}m"].to_numpy()
             pred = predictions[f"pred_{prefix}_next_{h}m"].to_numpy()
             valid = np.isfinite(truth)
             observed, forecast = truth[valid], pred[valid]
+            threshold = float(getattr(model, "threshold_", .5))
             row = {"task": task, "horizon": h, "n_rows": int(valid.sum()),
-                   "coverage": float(valid.mean()), "run_label": run_label, "reason": ""}
+                   "coverage": float(valid.mean()), "threshold": threshold, "run_label": run_label, "reason": ""}
             if not valid.any():
                 row["reason"] = "No observed labels"
-            elif task == "complaint":
-                row.update(mae=mean_absolute_error(observed, forecast),
-                           rmse=float(np.sqrt(mean_squared_error(observed, forecast))))
             else:
-                threshold = float(getattr(models[1], "threshold_", .5))
                 decisions = forecast >= threshold
                 row.update(n_positive=int(observed.sum()), brier=brier_score_loss(observed, forecast),
                            log_loss=log_loss(observed, np.column_stack([1 - forecast, forecast]), labels=[0, 1]),
-                           threshold=threshold, precision=precision_score(observed, decisions, zero_division=0),
+                           accuracy=accuracy_score(observed, decisions),
+                           precision=precision_score(observed, decisions, zero_division=0),
                            recall=recall_score(observed, decisions, zero_division=0),
                            f1=f1_score(observed, decisions, zero_division=0))
                 if len(np.unique(observed)) == 2:
@@ -271,9 +267,9 @@ def main(
                 else:
                     row.update(roc_auc=np.nan, average_precision=np.nan, reason="Only one observed class")
             rows.append(row)
-    metrics = pd.DataFrame(rows).reindex(columns=["task", "horizon", "n_rows", "coverage", "mae", "rmse",
+    metrics = pd.DataFrame(rows).reindex(columns=["task", "horizon", "n_rows", "coverage",
         "n_positive", "brier", "log_loss", "roc_auc", "average_precision", "threshold", "precision",
-        "recall", "f1", "reason", "run_label"])
+        "recall", "f1", "accuracy", "reason", "run_label"])
     predictions.to_parquet(output_dir / "predictions.parquet", index=False)
     evaluation.to_parquet(output_dir / "evaluation.parquet", index=False)
     metrics.to_csv(output_dir / "metrics.csv", index=False)
@@ -285,12 +281,16 @@ def main(
                 **training, "stride_months": 3, "prediction_rows": len(predictions),
                 "dynamic_features": {"complaint": COMPLAINT_FEATURES, "rodent": RODENT_FEATURES},
                 "static_features": static_features,
+                "complaint_threshold": float(getattr(models[0], "threshold_", .5)),
                 "rodent_threshold": float(getattr(models[1], "threshold_", .5)),
                 "model_files": model_files, "library_versions": versions,
                 "model_classes": [type(model).__name__ for model in models]}
     (output_dir / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     plot_evaluation(evaluation, metrics, output_dir, title=run_label)
     plot_loss_curves(loss_history, output_dir, title=run_label)
+    pluto = pd.read_parquet(final_dir / "pluto.parquet", columns=[
+        "bbl", "pluto_latitude", "pluto_longitude", "pluto_unitsres"])
+    plot_grouped_evaluation(evaluation, pluto, output_dir)
     LOGGER.info("Saved forecasts, metrics and plots to %s", output_dir)
     return predictions
 
@@ -304,7 +304,7 @@ if __name__ == "__main__":
     parser.add_argument("--label-cutoff", type=date.fromisoformat, required=True)
     parser.add_argument("--predict-month", type=date.fromisoformat, required=True)
     parser.add_argument("--validation-month", type=date.fromisoformat,
-                        help="Time-validation origin for early stopping and rat threshold selection; defaults to predict-month minus three if on or after label-cutoff")
+                        help="Time-validation origin for early stopping and both classification thresholds; defaults to predict-month minus three if on or after label-cutoff")
     parser.add_argument("--max-lots", type=int, help="Fixed random BBL cohort, seed 42; omit for all BBLs")
     parser.add_argument("--static-features", nargs="*", default=DEFAULT_STATIC)
     args = parser.parse_args()

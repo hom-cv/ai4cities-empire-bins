@@ -5,13 +5,18 @@ name = "pypi"
 
 [packages]
 duckdb = "1.5.*"
+joblib = "1.6.*"
+lightgbm = "4.7.*"
+matplotlib = "3.11.*"
 numpy = "2.5.*"
 pandas = "3.0.*"
+psutil = "*"
 pydantic = "2.14.*"
 pydantic-settings = "2.16.*"
 pyarrow = "26.0.*"
 requests = "2.34.*"
 scipy = "1.18.*"
+scikit-learn = "1.9.*"
 
 [dev-packages]
 

@@ -23,13 +23,18 @@ class ComplaintDouble:
     def fit(self, X, y, *, X_val=None, y_val=None):
         self.feature_names_in_ = X.columns.to_numpy()
         self.values_ = np.nanmean(y, axis=0)
+        self.threshold_ = .5
         self.validation_index_ = X_val.index.copy() if X_val is not None else None
         self.validation_targets_ = y_val.copy() if y_val is not None else None
         return self
 
     def predict(self, X):
         np.testing.assert_array_equal(X.columns, self.feature_names_in_)
-        return np.tile(self.values_, (len(X), 1))
+        return (np.tile(self.values_, (len(X), 1)) >= self.threshold_).astype(int)
+
+    def predict_proba(self, X):
+        np.testing.assert_array_equal(X.columns, self.feature_names_in_)
+        return [np.tile([1 - p, p], (len(X), 1)) for p in self.values_]
 
 
 class RodentDouble(ComplaintDouble):
@@ -68,7 +73,7 @@ class MainTests(unittest.TestCase):
                 for h in (1, 2, 3):
                     covered = i + h < len(dates)
                     inspected = covered and (i + h) % 2 == 0
-                    row[f"y_sr_core_count_next_{h}m"] = i + h if covered else np.nan
+                    row[f"y_sr_core_count_next_{h}m"] = (i + h) % 4 if covered else np.nan
                     row[f"sr_label_observed_{h}m"] = covered
                     row[f"y_rat_active_next_{h}m"] = int((i + h) % 4 == 0) if inspected else np.nan
                     row[f"rat_label_observed_{h}m"] = inspected
@@ -95,7 +100,7 @@ class MainTests(unittest.TestCase):
         self.assertTrue(np.isnan(X_rat.loc[("A", "2024-12-01"), "rod_initial_count_lag_7m"]))
         self.assertFalse(any("_12m_lag_" in name or name.startswith("rod_") for name in X_core.columns))
         self.assertFalse(any("_12m_lag_" in name or name.startswith("sr_noncore_") for name in X_rat.columns))
-        np.testing.assert_allclose(core[0], [12, 13, np.nan], equal_nan=True)
+        np.testing.assert_allclose(core[0], [0, 1, np.nan], equal_nan=True)
         np.testing.assert_allclose(core[1], [np.nan, np.nan, np.nan], equal_nan=True)
         np.testing.assert_allclose(rat[0], [1, np.nan, np.nan], equal_nan=True)
         self.assertNotIn("B", X_core.index.get_level_values("bbl"))
@@ -103,6 +108,15 @@ class MainTests(unittest.TestCase):
                          {pd.Timestamp("2024-12-01"), pd.Timestamp("2025-03-01")})
         self.assertEqual(X_core.loc[("A", "2025-03-01"), "sr_core_count_lag_11m"], 3)
         self.assertEqual(X_core.loc[("A", "2025-03-01"), "sr_core_count_lag_1m"], 13)
+
+    def test_complaint_counts_become_presence_labels_without_changing_source(self):
+        X, y = pipeline.prepare_data(self.root, self.static,
+            (date(2024, 12, 1), date(2024, 12, 1), date(2025, 3, 1)), "complaint")
+        np.testing.assert_array_equal(y, [[0, 1, 1], [0, 1, 1]])
+        self.assertEqual(X.loc[("A", "2024-12-01"), "sr_core_count_lag_0m"], 11)
+        source = pd.read_parquet(self.root / "monthly_panel" / "2024.parquet")
+        self.assertEqual(source.loc[(source.bbl == "A") & (source.month.dt.month == 12),
+                                    "y_sr_core_count_next_3m"].iloc[0], 2)
 
     def test_stride_is_anchored_to_start_and_training_keeps_partial_labels(self):
         window = (date(2025, 1, 1), date(2025, 7, 1), date(2025, 7, 1))
@@ -151,8 +165,8 @@ class MainTests(unittest.TestCase):
 
     def test_probability_shapes_and_fixed_class_order(self):
         class Complaint:
-            def predict(self, X):
-                return np.ones((len(X), 3))
+            def predict_proba(self, X):
+                return [np.tile([1 - p, p], (len(X), 1)) for p in (.25, .5, .75)]
         class Rodent:
             def predict_proba(self, X):
                 return [np.tile([.2, .8], (len(X), 1)), np.tile([1., 0.], (len(X), 1)),
@@ -161,12 +175,15 @@ class MainTests(unittest.TestCase):
             (Complaint(), Rodent()), self.root, self.static, date(2025, 6, 1))
         self.assertEqual(result.shape, (3, 8))
         self.assertEqual(evaluation.shape, (3, 14))
-        np.testing.assert_allclose(result.filter(like="probability").iloc[0], [.8, 0, 1])
+        np.testing.assert_allclose(result.filter(like="probability").iloc[0], [.25, .5, .75, .8, 0, 1])
+        self.assertTrue(np.isin(evaluation.filter(like="y_sr_core_any").to_numpy(), [0, 1]).all())
         class BadRodent:
             def predict_proba(self, X):
                 return [np.ones((len(X), 1))] * 3
         with self.assertRaises(ValueError):
             pipeline.predict_models((Complaint(), BadRodent()), self.root, self.static, date(2025, 6, 1))
+        with self.assertRaises(ValueError):
+            pipeline.predict_models((BadRodent(), Rodent()), self.root, self.static, date(2025, 6, 1))
 
     def test_training_passes_each_model_its_own_features(self):
         prepare = pipeline.prepare_data
@@ -201,8 +218,11 @@ class MainTests(unittest.TestCase):
         self.assertEqual(len(result), 3)
         metrics = pd.read_csv(output / "metrics.csv")
         self.assertEqual(len(metrics), 6)
-        self.assertTrue({'precision', 'recall', 'f1', 'threshold'} <= set(metrics.columns))
-        np.testing.assert_allclose(metrics.loc[metrics.task == "complaint", "mae"], [4.5, 4.5, 4.5])
+        self.assertTrue({'precision', 'recall', 'f1', 'threshold', 'accuracy', 'brier'} <= set(metrics.columns))
+        self.assertNotIn('mae', metrics.columns)
+        self.assertTrue(metrics.loc[metrics.task == "complaint", "accuracy"].between(0, 1).all())
+        for task in ("complaint", "rodent"):
+            np.testing.assert_allclose(metrics.loc[metrics.task == task, "threshold"], [.5, .5, .5])
         self.assertTrue(metrics.loc[metrics.task == "rodent", "roc_auc"].isna().all())
         self.assertTrue((output / "predictions.parquet").exists())
         self.assertTrue((output / "run.json").exists())
@@ -219,16 +239,22 @@ class MainTests(unittest.TestCase):
             np.testing.assert_array_equal(loaded.feature_names_in_, X.columns)
             self.assertEqual(loaded.n_features_in_, X.shape[1])
             if task == "complaint":
-                actual = loaded.predict(X)
-                expected = result.filter(like="pred_sr_core_count").to_numpy()
+                actual = np.column_stack([p[:, 1] for p in loaded.predict_proba(X)])
+                expected = result.filter(like="pred_sr_core_probability").to_numpy()
             else:
                 actual = np.column_stack([p[:, 1] for p in loaded.predict_proba(X)])
                 expected = result.filter(like="pred_rat_active_probability").to_numpy()
             np.testing.assert_array_equal(actual, expected)
         self.assertIn("scikit-learn", metadata["library_versions"])
         self.assertIsNone(metadata["loss_validation_month"])
+        self.assertEqual(metadata["complaint_threshold"], .5)
         self.assertTrue((output / "loss_history.csv").exists())
         self.assertTrue((output / "loss_curves.png").exists())
+        self.assertTrue((output / "complaint_probability.png").exists())
+        self.assertTrue((output / "complaint_positive_totals.png").exists())
+        self.assertTrue((output / "nearby_group_errors.png").exists())
+        self.assertTrue((output / "units_positive_rates.png").exists())
+        self.assertTrue((output / "nearby_group_metrics.csv").exists())
         self.assertGreaterEqual(len(list(output.glob("*.png"))), 2)
 
     def test_models_are_saved_before_prediction_or_plotting_can_fail(self):

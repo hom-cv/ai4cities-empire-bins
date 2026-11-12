@@ -3,8 +3,9 @@ from __future__ import annotations
 import numpy as np
 from typing import Self
 from numpy.typing import ArrayLike, NDArray
-from sklearn.base import BaseEstimator, RegressorMixin, clone
-from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
+from lightgbm import LGBMClassifier, early_stopping
+from sklearn.metrics import precision_recall_curve
 from sklearn.utils.validation import has_fit_parameter
 
 
@@ -27,33 +28,68 @@ def to_long_format(X, y=None):
     return features, None if y is None else y[rows, horizons]
 
 
-class ComplaintForecaster(RegressorMixin, BaseEstimator):
-    """One shared regressor; public X (n,48+s), y/predictions (n,3)."""
+class ComplaintForecaster(ClassifierMixin, BaseEstimator):
+    """One shared classifier; X (n,48+s), binary y/predictions (n,3)."""
 
     def __init__(self, estimator: BaseEstimator | None = None):
         self.estimator = estimator
 
     def fit(self, X: ArrayLike, y: ArrayLike, *, X_val=None, y_val=None) -> Self:
-        """Fit observed targets; optional validation uses the same feature order."""
+        """Fit binary targets; choose a pooled F1 threshold on validation only."""
         if (X_val is None) != (y_val is None):
             raise ValueError("Provide both X_val and y_val.")
         features, targets = to_long_format(X, y)
         if not len(targets):
             raise ValueError("At least one observed target is required.")
-        self.model_ = clone(self.estimator) if self.estimator is not None else HistGradientBoostingRegressor(
-            loss="squared_error", learning_rate=.05, max_iter=300, max_leaf_nodes=15,
-            min_samples_leaf=50, l2_regularization=10, early_stopping=True,
-            n_iter_no_change=20, random_state=42)
+        targets = targets.astype(int)
+        self.classes_, self.threshold_, self.validation_used_ = np.array([0, 1]), .5, False
+        if len(np.unique(targets)) == 1:
+            self.model_, self.only_answer_ = None, int(targets[0])
+            return self
+        self.model_ = clone(self.estimator) if self.estimator is not None else LGBMClassifier(
+            objective="binary", learning_rate=.03, n_estimators=1000, num_leaves=15,
+            min_child_samples=75, reg_lambda=10, colsample_bytree=.9, subsample=.9,
+            subsample_freq=1, random_state=42, n_jobs=2, verbosity=-1, force_col_wise=True)
         fit_params = {}
-        if X_val is not None and has_fit_parameter(self.model_, "X_val"):
+        if X_val is not None:
             validation_features, validation_targets = to_long_format(X_val, y_val)
-            if len(validation_targets):
+            if len(validation_targets) and has_fit_parameter(self.model_, "X_val"):
                 fit_params = dict(X_val=validation_features, y_val=validation_targets)
         self.validation_used_ = bool(fit_params)
+        if isinstance(self.model_, LGBMClassifier):
+            calendar = [i for i, name in enumerate(getattr(X, "columns", ()))
+                        if str(name).startswith("month_of_year_lag_")]
+            fit_params = dict(eval_X=(features,), eval_y=(targets,), eval_names=["train"],
+                eval_metric="binary_logloss", categorical_feature=calendar + [features.shape[1] - 1])
+            if X_val is not None and len(validation_targets):
+                fit_params.update(eval_X=(features, validation_features), eval_y=(targets, validation_targets),
+                    eval_names=["train", "validation"],
+                    callbacks=[early_stopping(50, first_metric_only=True, verbose=False)])
+                self.validation_used_ = True
         self.model_.fit(features, targets, **fit_params)
+        if X_val is not None and len(np.unique(validation_targets)) == 2:
+            positive = int(np.flatnonzero(np.asarray(self.model_.classes_) == 1)[0])
+            probabilities = self.model_.predict_proba(validation_features)[:, positive]
+            precision, recall, thresholds = precision_recall_curve(validation_targets, probabilities)
+            f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-15)
+            self.threshold_ = float(thresholds[np.argmax(f1)])
         return self
 
     def predict(self, X: ArrayLike) -> NDArray:
-        """Return finite non-negative monthly counts (m,3)."""
-        features, _ = to_long_format(X)
-        return np.maximum(self.model_.predict(features).reshape(3, -1).T, 0)
+        """Return binary labels (m,3), using the saved validation threshold."""
+        return (np.column_stack([p[:, 1] for p in self.predict_proba(X)]) >= self.threshold_).astype(int)
+
+    def predict_proba(self, X: ArrayLike) -> list[NDArray]:
+        """Return three (m,2) arrays, ordered t+1..t+3 with columns P(0), P(1)."""
+        if self.model_ is None:
+            return [np.tile([1 - self.only_answer_, self.only_answer_], (len(X), 1)) for _ in range(3)]
+        values = np.asarray(X, dtype=np.float32)
+        features = np.empty((len(values), values.shape[1] + 1), dtype=np.float32)
+        features[:, :-1] = values
+        positive = int(np.flatnonzero(np.asarray(self.model_.classes_) == 1)[0])
+        result = []
+        for h in (1, 2, 3):
+            features[:, -1] = h
+            active = self.model_.predict_proba(features)[:, positive]
+            result.append(np.column_stack([1 - active, active]))
+        return result

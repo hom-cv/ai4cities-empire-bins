@@ -1,6 +1,6 @@
 # AI4Cities — Empire Bins
 
-## Initial setup for data pipeline and backend
+## Initial setup for data pipeline, models, and backend
 
 ### macOS
 
@@ -41,7 +41,19 @@ cd ../data-pipeline
 pipenv install --dev
 ```
 
-`pipenv install` creates a virtual environment and installs the folder's dependencies. Add `--dev` to include development tools. Each folder has its own environment.
+`pipenv install` creates a virtual environment and installs the folder's dependencies. Add `--dev` to include development tools. The backend has its own environment; the data pipeline and models share `data-pipeline/Pipfile`.
+
+To run models from the repository root in PowerShell:
+
+```powershell
+$env:PIPENV_PIPFILE = (Resolve-Path ".\data-pipeline\Pipfile").Path
+$env:PIPENV_VENV_IN_PROJECT = "1"
+$env:PIPENV_IGNORE_VIRTUALENVS = "1"
+pipenv sync
+pipenv run python -m models.main --help
+```
+
+For model arguments and training commands, see [models/README.md](../models/README.md).
 
 To add a package, run this in the folder that needs it:
 

@@ -1,9 +1,0 @@
-name: ai4c-build
-channels:
-  - defaults
-dependencies:
-  - python=3.13
-  - pip
-  - pip:
-      - duckdb==1.5.6
-      - pyarrow==21.0.0
