@@ -31,10 +31,15 @@ class ExportTests(unittest.TestCase):
                 result=json.load(stream)
             p=dict(zip(result['columns'], result['rows'][0]))
             self.assertEqual(p['tract_id'],'36061000100')
-            self.assertEqual(p['pred_sr_core_count_next_1m'],0.25)
+            self.assertEqual(p['pred_sr_core_probability_next_1m'],0.25)
             self.assertIsNone(p['rod_initial_active_rate_12m'])
             self.assertEqual(p['rod_initial_count_12m'],0)
             self.assertIsNone(result['meta']['aggregation'])
+            predictions = pd.read_parquet(root/'predictions.parquet')
+            predictions.loc[0, 'pred_sr_core_probability_next_1m'] = 1.1
+            predictions.to_parquet(root/'predictions.parquet')
+            with self.assertRaisesRegex(ValueError, 'Invalid forecast values'):
+                module.export_forecasts(root/'predictions.parquet', root, root/'run.json', root/'tracts.json', root/'invalid.json')
             (root/'run.json').write_text(json.dumps({'run_label':'Dummy model','predict_month':'2026-09-01'}))
             with self.assertRaisesRegex(ValueError,'synthetic'):
                 module.export_forecasts(root/'predictions.parquet', root, root/'run.json', root/'tracts.json', root/'out.json')

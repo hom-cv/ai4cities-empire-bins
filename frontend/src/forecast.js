@@ -1,8 +1,8 @@
 export const HORIZONS = Object.freeze([1, 2, 3]);
 export const METRICS = Object.freeze({
-  complaints: Object.freeze({ label: 'Core sanitation complaints', family: 'sr_core_count', task: 'complaint',
-    lotLabel: 'Predicted core complaints', tractLabel: 'Complaints per lot (map)', legendLabel: 'Predicted complaints per lot',
-    hoverLot: 'predicted complaints', hoverTract: 'complaints per lot', upperBound: Infinity }),
+  complaints: Object.freeze({ label: 'Core complaint probability', family: 'sr_core_probability', task: 'complaint',
+    lotLabel: 'Chance of a core complaint', tractLabel: 'Average complaint probability', legendLabel: 'Complaint probability · tracts & lots',
+    hoverLot: 'complaint probability', hoverTract: 'mean complaint probability', upperBound: 1 }),
   rats: Object.freeze({ label: 'Rat activity probability', family: 'rat_active_probability', task: 'rodent',
     lotLabel: 'Predicted rat activity', tractLabel: 'Average rat probability', legendLabel: 'Rat probability · tracts & lots',
     hoverLot: 'rat probability', hoverTract: 'mean rat probability', upperBound: 1 }),
@@ -18,7 +18,7 @@ export function formatCount(value) {
 
 export function formatValue(value, metric) {
   if (value === null || !Number.isFinite(value)) return 'Unavailable';
-  return metric === 'rats' ? `${(value * 100).toFixed(1)}%` : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return `${(value * 100).toFixed(1)}%`;
 }
 
 export function targetMonth(origin, horizon) {
@@ -92,7 +92,7 @@ export function rowsForView({ forecast, tractIndex, focusedTract }) {
   return focusedTract ? (tractIndex.get(focusedTract.properties.area_id) ?? []) : [];
 }
 
-// Missing predictions do not contribute; each rat prediction has equal lot weight.
+// Missing predictions do not contribute; sums of complaint probabilities estimate complaint-positive lots.
 export function aggregateTracts(data, tractIndex, horizon) {
   const result = new Map();
   const columns = Object.fromEntries(Object.keys(METRICS).map((metric) =>
@@ -116,7 +116,7 @@ export function aggregateTracts(data, tractIndex, horizon) {
 
 export const TRACT_COLORS = Object.freeze(['#f1e6b2', '#b8ce8c', '#72ad83', '#337c67', '#104c43']);
 
-// Fixed display ranges informed by the September 2026 run's three horizons.
+// Fixed probability display ranges for the three monthly horizons.
 // These are not validated risk thresholds; keep stable across months and layers.
 export const FORECAST_BREAKS = Object.freeze({
   complaints: Object.freeze([0.01, 0.02, 0.05, 0.1]),
@@ -129,7 +129,7 @@ export function tractColor(value, breaks) {
   return TRACT_COLORS[breaks.length ? Math.round(bucket * (TRACT_COLORS.length - 1) / breaks.length) : 0];
 }
 
-// Map units match lot predictions; complaint totals remain available in details.
+// Map units match lot predictions; expected complaint-positive lot counts remain available in details.
 export function tractMapValue(summary, metric) {
   const aggregate = summary?.[metric];
   if (!aggregate?.count || aggregate.value === null) return null;
@@ -139,7 +139,7 @@ export function tractMapValue(summary, metric) {
 export function forecastBands(metric) {
   const cuts = [...FORECAST_BREAKS[metric], METRICS[metric].upperBound];
   const number = (value) => value.toLocaleString(undefined, { maximumSignificantDigits: 4 });
-  const format = (value) => metric === 'rats' ? `${number(value * 100)}%` : number(value);
+  const format = (value) => `${number(value * 100)}%`;
   return cuts.map((upper, index) => ({
     color: TRACT_COLORS[index],
     label: !Number.isFinite(upper) ? `> ${format(cuts[index - 1])}`

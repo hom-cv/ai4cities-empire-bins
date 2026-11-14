@@ -16,12 +16,12 @@ function Validation({ state }) {
     {row ? <>
       <Facts entries={[
         ['Observed labels', formatCount(row.n_rows)], ['Label coverage', Number.isFinite(row.coverage) ? `${(row.coverage * 100).toFixed(2)}%` : 'Unavailable'],
-        ...(metric === 'rats' ? [['Brier score', row.brier?.toFixed(3)], ['ROC AUC', row.roc_auc?.toFixed(3)]]
-          : [['MAE (complaints)', row.mae?.toFixed(3)], ['RMSE (complaints)', row.rmse?.toFixed(3)]]),
+        ['Brier score', row.brier?.toFixed(3)], ['Log loss', row.log_loss?.toFixed(3)],
+        ['ROC AUC', row.roc_auc?.toFixed(3)], ['Average precision', row.average_precision?.toFixed(3)],
       ]} />
       <Note>{metric === 'rats'
         ? 'Inspection-only evaluation; coverage may be biased.'
-        : 'Zero-complaint lots can dominate average errors.'}</Note>
+        : 'Evaluates whether at least one core complaint occurs, not the number of complaints.'}</Note>
     </> : <Note>No evaluation available.</Note>}
   </Note>;
 }
@@ -30,8 +30,8 @@ export function ModelInfo({ state }) {
   const meta = state.forecast?.meta;
   return <>
     <Disclosure title="Methods & limitations" className="section">
-      <Note>Dots are tax lots, not individual buildings. Tracts show lot averages; complaint totals appear in details. Missing forecasts are excluded.</Note>
-      <Note>Rat probabilities reflect initial inspections; their average is not the chance of any activity in a tract.</Note>
+      <Note>Dots are tax lots, not individual buildings. Tracts show mean lot probabilities; details estimate the number of lots with complaints. Missing forecasts are excluded.</Note>
+      <Note>Complaint probabilities mean at least one core complaint in that month. Rat probabilities reflect initial inspections. Tract averages are not the chance of any event in a tract.</Note>
       <Note>Colors are fixed forecast ranges, not risk ratings. Bin impact, site suitability, and uncertainty are not assessed.</Note>
     </Disclosure>
     <Disclosure title="Model & data" className="section">

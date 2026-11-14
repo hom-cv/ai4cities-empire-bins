@@ -19,7 +19,7 @@ export function SelectionDetails({ state, onSelectLot }) {
       <p>{p.neighborhood || p.borough}</p>
       <Facts entries={[
         [METRICS.complaints.tractLabel, formatValue(tractMapValue(summary, 'complaints'), 'complaints')],
-        ['Total predicted complaints', formatValue(summary?.complaints.value ?? null, 'complaints')],
+        ['Expected lots with complaints', Number.isFinite(summary?.complaints.value) ? summary.complaints.value.toLocaleString(undefined, { maximumFractionDigits: 1 }) : 'Unavailable'],
         ['Complaint coverage', coverage('complaints')],
         [METRICS.rats.tractLabel, formatValue(summary?.rats.value ?? null, 'rats')],
         ['Rat forecast coverage', coverage('rats')],

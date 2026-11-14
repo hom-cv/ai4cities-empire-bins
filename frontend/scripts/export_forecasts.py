@@ -13,7 +13,7 @@ import pandas as pd
 import pyarrow.dataset as ds
 
 PREDICTIONS = [f"pred_{family}_next_{h}m" for family in
-               ("sr_core_count", "rat_active_probability") for h in (1, 2, 3)]
+               ("sr_core_probability", "rat_active_probability") for h in (1, 2, 3)]
 PLUTO = ["bbl", "pluto_latitude", "pluto_longitude", "pluto_address", "pluto_unitsres", "pluto_bct2020"]
 CONTEXT = ["sr_core_count_12m", "rod_initial_count_12m", "rod_initial_active_rate_12m"]
 COUNTIES = {"1": "061", "2": "005", "3": "047", "4": "081", "5": "085"}
@@ -50,7 +50,7 @@ def export_forecasts(predictions_path, final_dir, run_path, boundaries_path, out
         raise ValueError("Predictions must share the run's first-of-month origin")
     for name in PREDICTIONS:
         values = pd.to_numeric(predictions[name], errors="raise")
-        if values.isna().any() or not values.between(0, 1 if "probability" in name else float("inf"), inclusive="both").all() or values.isin([float("inf")]).any():
+        if values.isna().any() or not values.between(0, 1, inclusive="both").all() or values.isin([float("inf")]).any():
             raise ValueError(f"Invalid forecast values in {name}")
         predictions[name] = values
     pluto = pd.read_parquet(final_dir / "pluto.parquet", columns=PLUTO)

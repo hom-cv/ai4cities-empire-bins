@@ -104,8 +104,9 @@ npm --prefix frontend run preview
 ### Model data and map layers
 
 The frontend displays model predictions by tax lot, with separate complaint and
-rat-probability outputs and three monthly horizons. Tract colors show mean complaints per lot or mean lot-level rat probabilities;
-complaint totals appear in the details.
+rat-probability outputs and three monthly horizons. Both outputs are classification probabilities.
+Tract colors show mean lot probabilities; details also show the expected number of
+lots with at least one core complaint, not the total number of complaints.
 Click a tract to zoom in, inspect coverage, and reveal its tax-lot dots.
 
 See [the frontend data guide](docs/frontend-data.md) for the export command,
