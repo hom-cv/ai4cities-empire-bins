@@ -32,7 +32,7 @@ ai4cities-empire-bins/
 │   ├── public/
 │   │   └── data/
 │   │       ├── areas.geojson
-│   │       └── forecast.json.gz  # Generated locally
+│   │       └── forecast.json.gz  # Committed forecast snapshot
 │   └── src/
 │       ├── main.js
 │       ├── style.css
@@ -110,8 +110,9 @@ lots with at least one core complaint, not the total number of complaints.
 Click a tract to zoom in, inspect coverage, and reveal its tax-lot dots.
 
 See [the frontend data guide](docs/frontend-data.md) for the export command,
-source provenance, forecast and training coverage, and validation checks. Generated
-forecasts remain local and are ignored by Git. No backend process is required.
+source provenance, forecast and training coverage, and validation checks. The
+forecast snapshot is committed for deployment and validated before production
+builds. No backend process is required.
 
 ## Troubleshooting
 

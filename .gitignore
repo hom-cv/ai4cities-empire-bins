@@ -1,7 +1,6 @@
 node_modules/
 dist/
 .DS_Store
-frontend/public/data/forecast.json.gz
 *.py[cod]
 models/output/
 __pycache__/

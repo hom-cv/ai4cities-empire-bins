@@ -11,7 +11,7 @@ The former synthetic score sliders are no longer used.
   Source: [NYC Open Data](https://data.cityofnewyork.us/City-Government/2020-Census-Tracts/63ge-mke6),
   retrieved November 8, 2026. All geometries were identical to those previously
   used by the mock map; synthetic properties have been removed.
-- `frontend/public/data/forecast.json.gz`: generated locally and ignored by Git.
+- `frontend/public/data/forecast.json.gz`: generated locally and committed to Git so Vercel builds include the forecast snapshot.
   A compact table with one row per mapped BBL and the model's six original prediction fields,
   PLUTO location/address/residential units, and observed twelve-month context.
   A BBL identifies a tax lot and may include multiple buildings.
@@ -50,10 +50,16 @@ from tract aggregates and drill-down.
 The citywide run links to `backtest/` for historical evaluation. Outcomes for
 October–December are unavailable in this snapshot.
 
-The export is a single gzip-compressed JSON file (about 24 MB), with `schema: 1`,
+The export is a single gzip-compressed JSON file (about 32 MB), with `schema: 1`,
 `meta`, `columns`, and `rows`. Column names occur once to avoid duplicating them
 for hundreds of thousands of lots. The browser decompresses the file with
 `DecompressionStream`, validates its rows, and draws only visible markers within the selected tract. No API server or partitioned-file hierarchy is needed.
+
+Production builds run `scripts/validate-forecast.mjs` before Vite. Missing or invalid
+forecasts fail the build. Vite copies the committed snapshot into
+`dist/data/forecast.json.gz`. Use `npm run build` as the Vercel build command when
+the project root is `frontend`. Updating the data requires exporting, validating,
+and committing a new snapshot; deployment does not retrain models or refresh data.
 
 The exporter requires one unique BBL per row, a single origin matching
 `run.json`, probabilities in [0, 1] for both tasks. Complaint columns are
