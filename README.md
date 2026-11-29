@@ -1,20 +1,21 @@
 
 # Empire Bin Planning
 
-An interactive map-based planning application for exploring geographic data in New York City. Built with Leaflet and Vite, the application features an interactive map, planning sidebar, configurable data layers, and a map legend.
+An interactive map-based planning application for exploring geographic data in New York City. Built with React, Material UI, Leaflet, and Vite, the application features an interactive map, planning sidebar, configurable data layers, and a map legend.
 
 ## Features
 
 - Interactive Leaflet map with an OpenStreetMap-based basemap
-- Layer controls for toggling geographic data layers
+- Basemap controls for light, dark, and street views
 - Sidebar for planning controls
 - Map legend for interpreting displayed layers
 - Modular architecture for map initialization, UI components, and data layers
-- Example GeoJSON data for development
+- Model forecasts at tax-lot coordinates and selectable official census tracts
 
 ## Tech Stack
 
 - JavaScript (ES modules)
+- React and Material UI (Emotion styling)
 - Leaflet
 - Vite
 - OpenStreetMap
@@ -30,18 +31,23 @@ ai4cities-empire-bins/
 │   ├── package-lock.json
 │   ├── public/
 │   │   └── data/
-│   │       └── example.geojson
+│   │       ├── areas.geojson
+│   │       └── forecast.json.gz  # Generated locally
 │   └── src/
 │       ├── main.js
 │       ├── style.css
+│       ├── state.js
+│       ├── forecast.js
+│       ├── data.js
+│       ├── renderUI.jsx
+│       ├── theme.js
 │       ├── layers/
-│       │   ├── index.js
-│       │   └── examplePoints.js
+│       │   └── scoreLayer.js
 │       ├── map/
-│       │   └── initMap.js
-│       └── ui/
-│           ├── legend.js
-│           └── sidebar.js
+│       │   ├── initMap.js
+│       │   ├── navigation.js
+│       │   └── hover.js
+│       └── components/          # React components and adjacent .styles.js files
 └── vite.config.js
 ```
 
@@ -95,19 +101,17 @@ npm --prefix frontend run preview
 
 ## Development Guide
 
-### Adding a Map Layer
+### Model data and map layers
 
-Add new layer implementations under `frontend/src/layers/` and register them in `frontend/src/layers/index.js`, following the existing layer structure.
+The frontend displays model predictions by tax lot, with separate complaint and
+rat-probability outputs and three monthly horizons. Both outputs are classification probabilities.
+Tract colors show mean lot probabilities; details also show the expected number of
+lots with at least one core complaint, not the total number of complaints.
+Click a tract to zoom in, inspect coverage, and reveal its tax-lot dots.
 
-### Adding Geographic Data
-
-Place static geographic data files in `frontend/public/data/`. The existing example dataset is:
-
-```text
-frontend/public/data/example.geojson
-```
-
-Use the appropriate data path when loading files from the frontend application.
+See [the frontend data guide](docs/frontend-data.md) for the export command,
+source provenance, forecast and training coverage, and validation checks. Generated
+forecasts remain local and are ignored by Git. No backend process is required.
 
 ## Troubleshooting
 
