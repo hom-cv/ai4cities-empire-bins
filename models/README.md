@@ -1,6 +1,6 @@
 # Models
 
-Train binary core-complaint and rat-activity models from BBL-month data. Predict each of the next three months separately and save models, probabilities, metrics, and plots.
+Predict core complaints and initial-inspection rat activity for each of the next three months. Training runs five borough folds for each task, then fits and saves one citywide model per task.
 
 ## Run
 
@@ -11,7 +11,7 @@ $env:PIPENV_PIPFILE = (Resolve-Path ".\data-pipeline\Pipfile").Path
 $env:PIPENV_VENV_IN_PROJECT = "1"
 $env:PIPENV_IGNORE_VIRTUALENVS = "1"
 pipenv sync
-$run = Get-Content "../data/data/model-results/20261102/run.json" -Raw | ConvertFrom-Json
+$run = Get-Content "../data/data/model-results/20261109_2/run.json" -Raw | ConvertFrom-Json
 $staticFeatures = @($run.static_features)
 pipenv run python -m models.main `
   --final-dir $run.final_dir `
@@ -21,10 +21,10 @@ pipenv run python -m models.main `
   --validation-month $run.loss_validation_month `
   --predict-month $run.predict_month `
   --static-features @staticFeatures `
-  --output-dir "../data/data/model-results/20261109_architecture"
+  --output-dir "../data/data/model-results/20261122_borough_cv"
 ```
 
-Models share the Python 3.14 Pipenv environment defined by `data-pipeline/Pipfile` and its lock file. Install Python 3.14 and Pipenv first; see [Python setup](../docs/python-setup.md). The example reuses the December 2023-December 2025 training origins and features recorded in `20261102/run.json`, trains with labels through March 2026, validates on April-June, and evaluates on July-September. It uses all BBLs; add `--max-lots 5000` for a smaller fixed cohort. Existing files in the selected output directory are overwritten.
+Models share the Python 3.14 Pipenv environment defined by `data-pipeline/Pipfile` and its lock file. The example uses all BBLs and the features and dates from `20261109_2/run.json`. Training origins run quarterly from December 2022 through December 2025, with labels through March 2026. The citywide models use April–June 2026 for time validation and July–September for the final backtest. Add `--max-lots 5000` for a smaller fixed cohort. Existing files in the selected output directory are overwritten. [Python setup](../docs/python-setup.md)
 
 | Argument | Meaning and default |
 |---|---|
@@ -33,9 +33,10 @@ Models share the Python 3.14 Pipenv environment defined by `data-pipeline/Pipfil
 | `--train-start` | Required. Earliest training sample origin, not the first historical month; December 2022 uses January-December 2022 features. |
 | `--train-end` | Required. Latest allowed training origin; candidates occur every three months from `train-start`, through this bound. |
 | `--label-cutoff` | Required. Latest month whose true labels may enter training, inclusive. Later labels are masked independently as `NaN`. |
-| `--validation-month` | Origin for time-validation early stopping, both classification thresholds, and loss curves. Defaults to `predict-month - 3 months` if on or after `label-cutoff`; otherwise validation is omitted. |
+| `--validation-month` | Origin for early stopping, classification thresholds and loss curves of the final citywide fits. Defaults to `predict-month - 3 months` if on or after `label-cutoff`. Borough CV runs even when this time window is unavailable. |
 | `--predict-month` | Required. Final forecast origin `t`, using the complete month `t` and its preceding 11 months to predict `t+1`, `t+2`, `t+3`. |
 | `--max-lots` | Optional positive BBL limit, sampled from PLUTO with seed 42. Omit to use all BBLs. |
+| `--num-splits` | Number of disjoint BBL cohorts. Defaults to `1` for the original full-data fit. For example, add `--num-splits 4` to fit and evaluate one shard at a time. |
 | `--static-features` | Space-separated PLUTO columns replacing the eight defaults below. Pass without values to omit static features. |
 
 Dates must be first-of-month `YYYY-MM-01` values. Require `train-start <= train-end <= predict-month` and `label-cutoff <= predict-month`. An explicit validation origin must satisfy `label-cutoff <= validation-month <= predict-month - 3 months`.
@@ -55,7 +56,17 @@ A June origin means forecasting after June has finished, not on June 1. For exam
 - Panel rows are unique by `(bbl, month)`; `month` identifies the first day of its calendar month. Required columns are these keys, the dynamic features and labels below, and `sr_label_observed_{1,2,3}m` / `rat_label_observed_{1,2,3}m`.
 - PLUTO has one unique non-null `bbl` per lot plus the selected numeric static columns. It is a supplied snapshot reused across months. Raw data and event tables are not read.
 - Each sample requires twelve consecutive calendar rows for the same BBL. Missing calendar rows exclude the sample; missing feature values are retained. Training drops only samples with all three labels unavailable; prediction retains them. The two tasks can have different training row counts.
-- All retained features for one task must fit in memory. Data is read in BBL batches, but concatenated before fitting; memory checks may raise `MemoryError`. Training expands only observed target pairs. Complaint prediction reuses one `(m,P+1)` feature buffer; rat prediction retains its original `(3*m,P+1)` horizon expansion.
+- The wide feature matrix for one shard must fit in memory. Training expands only observed target pairs. The process also holds Parquet buffers, models and the narrower arrays used to score probabilities.
+
+## Split training
+
+`main()`, `train_models()` and `predict_models()` accept the keyword `num_splits`. After applying `max_lots`, the pipeline shuffles BBLs within each borough with seed 42 and distributes them evenly across shards. A BBL's complete history stays together. The split count must be a positive integer at most equal to the number of selected lots.
+
+With two or more shards, the first shard with both observed classes establishes the histogram bins and tree structure. Each remaining nonempty shard updates the existing leaf values once using a binary log-loss Newton step with the model's learning rate and L2 regularization. Only the initializing shard can introduce splits, so changing the shard count can change forecast quality. If no shard contains both classes, the model uses the positive rate across all observed training labels. Split training supports the default classifiers and custom `HistGradientBoostingClassifier` instances with unweighted log loss and no monotonic constraints. Leaf routing uses the scikit-learn version pinned in the project lock file.
+
+Each task still runs one five-fold borough CV. Each held-out borough is excluded from tree fitting and from every leaf update in its fold. The citywide model uses its initializing shard's time-validation data for early stopping when available. After the last update, it selects a threshold over all observed time-validation labels and recomputes staged losses over all shards. One task's compressed training shards are cached in the system temporary directory for the duration of its training and evaluation passes.
+
+`run.json` records `num_splits`, each shard's eligible row and per-horizon label counts in `training_splits`, and the one-based initializing shard or constant-forecast reason in `split_initialization` for split runs.
 
 ## Features and shapes
 
@@ -67,12 +78,12 @@ A June origin means forecasting after June has finished, not on June 1. For exam
 - Target columns 0, 1, 2 correspond to `t+1`, `t+2`, `t+3` separately, not cumulative totals: complaint sources are `y_sr_core_count_next_{1,2,3}m`; rat sources are `y_rat_active_next_{1,2,3}m`.
 - Complaint labels: source count 0 becomes 0; any positive count becomes 1; unavailable labels remain `NaN`. Counts in the source panel and historical features are preserved. Exported binary truth columns are `y_sr_core_any_next_{1,2,3}m`.
 - Rat labels: 1 = initial inspection detected activity; 0 = initial inspections occurred without detected activity; `NaN` = no usable initial inspection result. Unavailable labels are never replaced with zero.
-- A historical initial/compliance `active_count` becomes `NaN` when its corresponding inspection count is zero or missing. Keep the month and inspection count; zero active counts remain valid when inspections occurred.
+- A historical initial/compliance `active_count` stays `NaN` without a corresponding inspection. An observed zero is a valid inspection result. In sparse folds, a feature with fewer than 50 observed training values cannot form a leaf. The default models use categorical binning for such columns to preserve missing values even when a whole column is empty.
 
-Both constructors accept an optional single-output classifier `estimator` and pool observed `(sample,horizon)` pairs into one model. Complaint defaults to `lightgbm.LGBMClassifier`; rat retains `HistGradientBoostingClassifier`. Existing count-trained complaint models must be retrained. Below, `n` is training rows and `m` is prediction rows, with eight static features.
+Both models default to scikit-learn's `HistGradientBoostingClassifier` and accept an optional classifier `estimator`. They pool observed (sample, horizon) pairs. Below, `n` counts training rows and `m` counts prediction rows, with eight static features.
 
-Both `fit` methods accept optional keyword arguments `X_val (v,P)` and `y_val (v,3)`, with the same feature order as training. These later labels select stopping iterations and thresholds; they are never appended to training targets. LightGBM uses its best validation iteration for prediction and treats calendar-month columns and the appended horizon as categorical features. Custom classifiers with `X_val` support receive the later validation data too.
-Defaults: complaint learning rate 0.03, at most 1000 trees, 15 leaves, minimum 75 samples per leaf, L2 10, row/column sampling 0.9, two CPU threads, stopping patience 50; rat learning rate 0.03, at most 1000 trees, 15 leaves, minimum 50 samples per leaf, L2 5, patience 20. Without usable explicit validation, complaint uses its tree limit and rat uses native internal validation.
+Borough folds use only the historical training window. The first BBL digit identifies Manhattan (1), Bronx (2), Brooklyn (3), Queens (4) or Staten Island (5). Each fold fits on the other four boroughs and scores all eligible origins of the held-out borough. During CV the default estimators use a 0.5 decision threshold and monitor a training-side 10% holdout for early stopping. If a fold is too small for that split, they monitor training loss. These folds measure spatial transfer within the same historical period.
+The final citywide `fit` accepts optional `X_val (v,P)` and `y_val (v,3)` for time validation. Both defaults use 15 leaves, at least 50 samples per leaf, early stopping with patience 20, and seed 42. Complaint uses learning rate 0.05, up to 300 rounds and L2 10. Rat uses 0.03, up to 1000 rounds and L2 5.
 
 | Method | Input | Output |
 |---|---|---|
@@ -83,7 +94,7 @@ Defaults: complaint learning rate 0.03, at most 1000 trees, 15 leaves, minimum 7
 | `RatActivityForecaster.predict(X)` | `X (m,128)` | Binary array `(m,3)`, using saved `threshold_` |
 | `RatActivityForecaster.predict_proba(X)` | `X (m,128)` | List of three arrays, each `(m,2)`, ordered by horizon |
 
-Each model's scalar `threshold_` maximizes pooled F1 on its observed validation labels; it stays 0.5 without both classes. Probabilities retain columns `[P(0), P(1)]`; a probability at or above the threshold gives label 1. Never tune thresholds on final evaluation labels. A single training class produces constant predictions. Pooling reduces threshold instability when individual horizons have few positive validation labels.
+Each citywide model selects its `threshold_` by maximizing pooled F1 on observed time-validation labels. It defaults to 0.5 when validation labels are missing or contain a single class. Probabilities have columns `[P(0), P(1)]`, and a probability at or above the threshold gives label 1. A single training class produces constant predictions.
 
 ## Output directory
 
@@ -93,8 +104,8 @@ Each model's scalar `threshold_` maximizes pooled F1 on its observed validation 
 | `predictions.parquet` | `(m,8)`: `bbl`, `month`, `pred_sr_core_probability_next_{1,2,3}m`, `pred_rat_active_probability_next_{1,2,3}m`. Values are probabilities of label 1. One row per BBL at `predict-month`. |
 | `evaluation.parquet` | `(m,14)`: predictions plus six true-label columns named above. Unavailable true labels remain `NaN`. |
 | `metrics.csv` | Six rows: two tasks, three horizons each. Both report Brier, log loss, ROC AUC, AP, threshold, accuracy, precision, recall, F1, observed counts, and coverage. Undefined precision is recorded as 0. ROC AUC/AP are unavailable with one observed class. |
-| `loss_history.csv` | Columns: `task`, `split`, `iteration`, `loss`, `n_labels`, `reason`, `loss_name`, and `selected_iteration` for complaint native histories. Both tasks use log loss. Complaint reuses fitting-time histories when available; rat retains staged prediction evaluation. LightGBM curves include patience rounds; the dotted line marks its selected prediction iteration. Constant/unsupported estimators have no curve. |
-| `run.json` | Input path, sampling, date ranges, feature order, training/label counts, selected boosting iterations, estimator settings, `validation_used_for_fit`, scalar `complaint_threshold` / `rodent_threshold`, model filenames, and library versions including LightGBM. |
+| `borough_cv_metrics.csv` | 30 rows, one per task, held-out borough and horizon. Reports training and held-out BBL-month counts and the same scores as the final backtest. `n_validation_rows` counts eligible held-out origins with at least one observed target. `n_rows` counts labels observed for that horizon. Undefined scores are blank with a reason. |
+| `loss_history.csv`, `run.json` | Citywide training/validation log loss by iteration, and run metadata including dates, features, fitted settings, thresholds, model files, versions, and the borough CV method and metrics filename. |
 | `errors.png`, `complaint_positive_totals.png`, `complaint_probability.png`, `rodent_probability.png`, `loss_curves.png` | Brier/log-loss scores; actual versus expected complaint-positive lot counts; calibration/ROC/precision-recall plots; per-iteration training/validation log loss. Rat evaluation uses only lots with usable initial inspection labels. |
 | `nearby_group_errors.png`, `nearby_group_totals.csv`, `nearby_group_metrics.csv` | Nearest-unassigned groups of 100/200/500/1000/2000/5000 BBLs, seeded in BBL order using spherical distance; keep the smaller last group and exclude missing locations. The single-row plot shows percentage error `100 * sum(group absolute errors) / sum(actual positives)`, where each group's error is `abs(sum(probabilities) - sum(labels))`. Zero-positive groups contribute to the numerator; a zero denominator is undefined. CSVs also retain mean absolute errors, counts, coverage, and coordinate exclusions. Regenerate without training: `pipenv run python -m models.visualize --results-dir "../data/data/model-results/20261109_2"`; reads `evaluation.parquet`, `run.json`, and the recorded final directory's `pluto.parquet`. |
 | `units_positive_rates.png`, `units_group_totals.csv` | Mean predicted probability versus observed positive-label rate by `pluto_unitsres`: 0, 1, 2-4, 5-9, 10-19, 20-49, 50-99, 100+, Unknown. CSV columns `actual_rate` and `expected_rate` divide each group's label/probability sum by its `n_observed`; counts are also retained. Both averages use the same observed BBLs; no observed labels means undefined rates. Missing locations are retained. |

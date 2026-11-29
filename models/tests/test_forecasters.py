@@ -5,6 +5,7 @@ import pandas as pd
 from lightgbm import LGBMClassifier
 from sklearn.base import BaseEstimator
 from sklearn.dummy import DummyClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier
 
 from models.complaint_model import ComplaintForecaster
 from models.rodent_model import RatActivityForecaster
@@ -37,6 +38,8 @@ class ForecasterTests(unittest.TestCase):
         y = np.zeros((len(X), 3))
         X[-200:, 0], y[-200:] = 1, 1
         model = ComplaintForecaster().fit(X, y)
+        self.assertIsInstance(model.model_, HistGradientBoostingClassifier)
+        self.assertEqual((model.model_.learning_rate, model.model_.max_iter), (.05, 300))
         prediction = model.predict(np.array([[0., 0.], [1., 0.]]))
         self.assertEqual(prediction.shape, (2, 3))
         self.assertTrue(np.isfinite(prediction).all())
@@ -53,6 +56,34 @@ class ForecasterTests(unittest.TestCase):
         X = np.zeros((30, 2))
         model = ComplaintForecaster().fit(X, np.zeros((len(X), 3)))
         np.testing.assert_allclose(model.predict(X[:2]), np.zeros((2, 3)))
+
+    def test_small_training_folds_can_fit_without_a_stratified_holdout(self):
+        for forecaster in (ComplaintForecaster, RatActivityForecaster):
+            for n, positives in ((20, 1), (3, 2)):
+                with self.subTest(model=forecaster.__name__, rows=n, positives=positives):
+                    X = np.arange(n, dtype=float)[:, None]
+                    y = np.zeros((n, 3))
+                    y[:positives, 0] = 1
+                    model = forecaster().fit(X, y)
+                    self.assertIsNone(model.model_.validation_fraction)
+                    self.assertTrue(np.isfinite(model.predict_proba(X)[0]).all())
+
+    def test_sparse_borough_features_preserve_unknown_inspections(self):
+        X = np.full((240, 3), np.nan, dtype=np.float32)
+        X[0, 1] = 2
+        X[::2, 2] = 0  # An observed negative and an unknown inspection are informative here.
+        y = np.full((len(X), 3), np.nan)
+        y[:, 0] = np.isnan(X[:, 2])
+        original = X.copy()
+        for forecaster in (ComplaintForecaster, RatActivityForecaster):
+            with self.subTest(model=forecaster.__name__):
+                model = forecaster().fit(X, y)
+                probabilities = model.predict_proba(X[:2])[0][:, 1]
+                self.assertGreater(probabilities[1], probabilities[0])
+                alternative = X[:2].copy()
+                alternative[:, :2] = 100
+                np.testing.assert_allclose(model.predict_proba(alternative)[0][:, 1], probabilities)
+                np.testing.assert_equal(X, original)
 
     def test_observed_pairs_and_time_validation_remain_separate(self):
         X = np.array([[10.], [20.], [30.]])

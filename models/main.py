@@ -4,6 +4,7 @@ import json
 import logging
 import sys
 from datetime import date
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -16,13 +17,13 @@ import sklearn
 import lightgbm
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator
-from sklearn.metrics import (accuracy_score, average_precision_score, brier_score_loss, f1_score,
-                             log_loss, precision_score, recall_score, roc_auc_score)
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from models.complaint_model import ComplaintForecaster
 from models.rodent_model import RatActivityForecaster
+from models.split_training import train_split_task
+from models.validation import BINARY_METRICS, binary_metrics, positive_probabilities, validate_boroughs
 from models.visualize import collect_loss_history, plot_evaluation, plot_grouped_evaluation, plot_loss_curves
 
 LOGGER = logging.getLogger(__name__)
@@ -35,9 +36,38 @@ DEFAULT_STATIC = ("pluto_unitsres", "pluto_unitstotal", "pluto_bldgarea", "pluto
                   "pluto_numfloors", "pluto_yearbuilt", "pluto_latitude", "pluto_longitude")
 
 
+def _select_lots(pluto, max_lots):
+    if pluto.bbl.isna().any() or pluto.bbl.duplicated().any():
+        raise ValueError("PLUTO must contain unique, non-null BBLs.")
+    pluto["bbl"] = pluto.bbl.astype(str)
+    pluto = pluto.sort_values("bbl")
+    if max_lots is not None:
+        if max_lots < 1:
+            raise ValueError("max_lots must be positive, or None for all lots.")
+        pluto = pluto.sample(n=min(max_lots, len(pluto)), random_state=42).sort_values("bbl")
+    return pluto
+
+
+def lot_splits(final_dir, max_lots, num_splits):
+    if isinstance(num_splits, bool) or not isinstance(num_splits, (int, np.integer)) or num_splits < 1:
+        raise ValueError("num_splits must be a positive integer.")
+    if num_splits == 1:
+        return [None]  # prepare_data selects the existing full cohort.
+    lots = _select_lots(pd.read_parquet(Path(final_dir) / "pluto.parquet", columns=["bbl"]), max_lots)
+    if num_splits > len(lots):
+        raise ValueError("num_splits exceeds the number of selected BBLs.")
+    boroughs = lots.bbl.str[0]
+    if not boroughs.isin(list("12345")).all():
+        raise ValueError("Borough validation requires BBLs starting with a borough digit from 1 to 5.")
+    rng = np.random.default_rng(42)
+    ordered = np.concatenate([rng.permutation(group.bbl.to_numpy()) for _, group in lots.groupby(boroughs)])
+    return [np.sort(ordered[i::num_splits]) for i in range(num_splits)]
+
+
 def prepare_data(
     final_dir: Path, static_features: tuple[str, ...],
     window: tuple[date, date, date], task: str, *, training: bool = False, max_lots: int | None = None,
+    lot_ids=None,
 ) -> tuple[pd.DataFrame, NDArray]:
     """Return one task's X (n,12*q+s) and y (n,3), with a three-month sample stride."""
     if int(pa.__version__.split(".")[0]) < 21:
@@ -54,15 +84,11 @@ def prepare_data(
             for name in features):
         raise ValueError("Features must be unique and exclude keys, labels and label flags.")
     final_dir = Path(final_dir)
-    pluto = pd.read_parquet(final_dir / "pluto.parquet", columns=["bbl", *static_features])
-    if pluto.bbl.isna().any() or pluto.bbl.duplicated().any():
-        raise ValueError("PLUTO must contain unique, non-null BBLs.")
-    pluto["bbl"] = pluto.bbl.astype(str)
-    pluto = pluto.sort_values("bbl")
-    if max_lots is not None:
-        if max_lots < 1:
-            raise ValueError("max_lots must be positive, or None for all lots.")
-        pluto = pluto.sample(n=min(max_lots, len(pluto)), random_state=42).sort_values("bbl")
+    if lot_ids is not None and max_lots is not None:
+        raise ValueError("Select max_lots before passing explicit lot_ids.")
+    filters = [("bbl", "in", lot_ids)] if lot_ids is not None else None
+    pluto = _select_lots(pd.read_parquet(final_dir / "pluto.parquet", columns=["bbl", *static_features],
+                                        filters=filters), max_lots)
     origins = pd.date_range(start, end, freq="3MS")
     width = 12 * len(dynamic_features) + len(static_features)
     available_memory = psutil.virtual_memory().available
@@ -75,8 +101,14 @@ def prepare_data(
     feature_batches, target_batches, prepared_rows = [], [], 0
     for offset in range(0, len(pluto), 5000):
         lots = pluto.iloc[offset:offset + 5000]
+        bbl = ds.field("bbl")
+        batch_filter = condition & bbl.isin(lots.bbl.tolist())
+        scan_options = {}
+        if lot_ids is not None:
+            batch_filter &= (bbl >= lots.bbl.iloc[0]) & (bbl <= lots.bbl.iloc[-1])
+            scan_options = dict(batch_readahead=1, fragment_readahead=1)
         frame = dataset.to_table(columns=["bbl", "month", *dynamic_features, *labels, *flags],
-            filter=condition & ds.field("bbl").isin(lots.bbl.tolist())).to_pandas(date_as_object=False)
+            filter=batch_filter, **scan_options).to_pandas(date_as_object=False)
         if frame.duplicated(["bbl", "month"]).any():
             raise ValueError("The panel contains duplicate BBL-month rows.")
         frame = frame.merge(lots, on="bbl", how="left", validate="many_to_one").sort_values(["bbl", "month"])
@@ -106,7 +138,7 @@ def prepare_data(
         estimated = prepared_rows * (width * 4 + 80) * 2
         if estimated > available_memory * .7:
             raise MemoryError(f"Estimated {task} feature memory {estimated / 2**30:.1f} GiB. "
-                              "Use a shorter range or max_lots; no silent sampling.")
+                              "Increase num_splits, shorten the training window, or reduce max_lots.")
         grouped = frame.groupby("bbl", sort=False)[list(dynamic_features)]
         blocks = [grouped.shift(lag).loc[keep].rename(
             columns={name: f"{name}_lag_{lag}m" for name in dynamic_features}) for lag in range(11, -1, -1)]
@@ -116,6 +148,10 @@ def prepare_data(
         target_batches.append(y)
         LOGGER.debug("Prepared BBL batch %s/%s", min(offset + 5000, len(pluto)), len(pluto))
     if not feature_batches:
+        if lot_ids is not None:
+            columns = [f"{name}_lag_{lag}m" for lag in range(11, -1, -1) for name in dynamic_features]
+            index = pd.MultiIndex.from_arrays([[], []], names=["bbl", "month"])
+            return pd.DataFrame(index=index, columns=columns + list(static_features), dtype="float32"), np.empty((0, 3))
         raise ValueError(f"No eligible {task} samples with twelve consecutive monthly rows.")
     X, y = pd.concat(feature_batches), np.vstack(target_batches)
     LOGGER.info("Prepared %s: %s samples, %s features, observed labels %s", task, len(X), X.shape[1],
@@ -126,73 +162,86 @@ def prepare_data(
 def train_models(
     final_dir: Path, static_features: tuple[str, ...], window: tuple[date, date, date],
     complaint_estimator: BaseEstimator | None = None, rodent_estimator: BaseEstimator | None = None,
-    *, max_lots: int | None = None, validation_month: date | None = None,
+    *, max_lots: int | None = None, validation_month: date | None = None, num_splits: int = 1,
 ) -> tuple[tuple[ComplaintForecaster, RatActivityForecaster], dict]:
-    """Fit each task once with observed targets and an optional later validation origin."""
+    """Validate each task by borough, then fit its citywide model with optional time validation."""
     models = (ComplaintForecaster(complaint_estimator), RatActivityForecaster(rodent_estimator))
-    info = {"training_rows": {}, "training_labels": {}, "feature_columns": {},
+    splits = lot_splits(final_dir, max_lots, num_splits)
+    info = {"num_splits": int(num_splits), "training_splits": {}, "training_rows": {},
+            "training_labels": {}, "feature_columns": {},
             "boosting_iterations": {}, "loss_history": [], "loss_validation_labels": {},
-            "validation_used_for_fit": {}, "estimator_settings": {}}
+            "validation_used_for_fit": {}, "estimator_settings": {}, "borough_cv_metrics": []}
     validation_month = pd.Timestamp(validation_month) if validation_month is not None else None
     if validation_month is not None and (validation_month.day != 1 or validation_month < pd.Timestamp(window[2])):
         raise ValueError("Use a first-of-month validation date on or after label_cutoff.")
+    if num_splits > 1:
+        info["split_initialization"] = {}
     for task, model in zip(("complaint", "rodent"), models):
-        validation = {}
+        load_train = partial(prepare_data, final_dir, static_features, window, task, training=True)
+        load_validation = None
         if validation_month is not None:
             validation_window = (validation_month, validation_month, validation_month + pd.DateOffset(months=3))
-            validation["X_val"], validation["y_val"] = prepare_data(
-                final_dir, static_features, validation_window, task, max_lots=max_lots)
-            info["loss_validation_labels"][task] = np.isfinite(validation["y_val"]).sum(axis=0).tolist()
-        X, y = prepare_data(final_dir, static_features, window, task, training=True, max_lots=max_lots)
-        info["training_rows"][task] = len(X)
-        info["training_labels"][task] = np.isfinite(y).sum(axis=0).tolist()
-        info["feature_columns"][task] = X.columns.tolist()
-        try:
-            model.fit(X, y, **validation)
-        except NotImplementedError as exc:
-            raise NotImplementedError(f"{type(model).__name__}.fit is not implemented; "
-                                      "implement the model before running real evaluation.") from exc
+            load_validation = partial(prepare_data, final_dir, static_features, validation_window, task)
+        if num_splits > 1:
+            train_split_task(model, task, splits, load_train, load_validation, info)
+        else:
+            X, y = load_train(max_lots=max_lots)
+            info["borough_cv_metrics"].extend(validate_boroughs(model, X, y, task))
+            validation = {}
+            if load_validation:
+                validation["X_val"], validation["y_val"] = load_validation(max_lots=max_lots)
+                info["loss_validation_labels"][task] = np.isfinite(validation["y_val"]).sum(axis=0).tolist()
+            info["training_rows"][task] = len(X)
+            info["training_labels"][task] = np.isfinite(y).sum(axis=0).tolist()
+            info["training_splits"][task] = [dict(rows=len(X), labels=info["training_labels"][task])]
+            info["feature_columns"][task] = X.columns.tolist()
+            try:
+                model.fit(X, y, **validation)
+            except NotImplementedError as exc:
+                raise NotImplementedError(f"{type(model).__name__}.fit is not implemented; "
+                                          "implement the model before running real evaluation.") from exc
+            info["loss_history"].extend(collect_loss_history(model, X, y, task, "train").to_dict("records"))
+            del X, y
+            if validation:
+                info["loss_history"].extend(collect_loss_history(
+                    model, validation["X_val"], validation["y_val"], task, "validation").to_dict("records"))
+                validation.clear()
         estimator = getattr(model, "model_", None)
         info["estimator_settings"][task] = repr(estimator)
         iterations = getattr(estimator, "best_iteration_", 0) or getattr(estimator, "n_iter_", None)
         info["boosting_iterations"][task] = int(iterations) if iterations is not None else None
         info["validation_used_for_fit"][task] = bool(getattr(model, "validation_used_", False))
-        info["loss_history"].extend(collect_loss_history(model, X, y, task, "train").to_dict("records"))
-        del X, y
-        if validation:
-            info["loss_history"].extend(collect_loss_history(
-                model, validation["X_val"], validation["y_val"], task, "validation").to_dict("records"))
-            validation.clear()
         LOGGER.info("%s: fitted %s boosting iterations", task, info["boosting_iterations"][task])
     return models, info
 
 
 def predict_models(
     models: tuple[ComplaintForecaster, RatActivityForecaster], final_dir: Path,
-    static_features: tuple[str, ...], predict_month: date, *, max_lots: int | None = None,
+    static_features: tuple[str, ...], predict_month: date, *, max_lots: int | None = None, num_splits: int = 1,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Prepare each task separately; return predictions (n,8) and evaluation rows (n,14)."""
     month = pd.Timestamp(predict_month)
     window = (month, month, month + pd.DateOffset(months=3))
+    splits = lot_splits(final_dir, max_lots, num_splits)
     parts = []
     for task, model in zip(("complaint", "rodent"), models):
-        X, y = prepare_data(final_dir, static_features, window, task, max_lots=max_lots)
-        probabilities = [np.asarray(proba, dtype=float) for proba in model.predict_proba(X)]
-        if len(probabilities) != 3:
-            raise ValueError(f"{task} predict_proba must return three (n,2) arrays, ordered [0,1].")
-        for proba in probabilities:
-            if (proba.shape != (len(X), 2) or not np.isfinite(proba).all()
-                    or (proba < 0).any() or (proba > 1).any() or not np.allclose(proba.sum(axis=1), 1)):
-                raise ValueError(f"{task} probabilities must be finite (n,2) arrays summing to one per row.")
-        values = np.column_stack([proba[:, 1] for proba in probabilities])
+        batches = []
         family, prefix = ("sr_core_any", "sr_core_probability") if task == "complaint" else (
             "rat_active", "rat_active_probability")
-        part = pd.DataFrame(index=X.index)
-        for j, h in enumerate((1, 2, 3)):
-            part[f"pred_{prefix}_next_{h}m"] = values[:, j]
-            part[f"y_{family}_next_{h}m"] = y[:, j]
-        parts.append(part)
-        del X, y
+        for lots in splits:
+            cohort = dict(max_lots=max_lots) if lots is None else dict(lot_ids=lots)
+            X, y = prepare_data(final_dir, static_features, window, task, **cohort)
+            if len(X):
+                values = positive_probabilities(model, X, task)
+                part = pd.DataFrame(index=X.index)
+                for j, h in enumerate((1, 2, 3)):
+                    part[f"pred_{prefix}_next_{h}m"] = values[:, j]
+                    part[f"y_{family}_next_{h}m"] = y[:, j]
+                batches.append(part)
+            del X, y
+        if not batches:
+            raise ValueError(f"No eligible {task} samples with twelve consecutive monthly rows.")
+        parts.append(batches[0] if len(batches) == 1 else pd.concat(batches).sort_index())
     if not parts[0].index.equals(parts[1].index):
         raise ValueError("Prediction tasks must have identical sample keys and row order.")
     evaluation = pd.concat(parts, axis=1).reset_index()
@@ -205,7 +254,7 @@ def main(
     train_window: tuple[date, date, date], predict_month: date,
     complaint_estimator: BaseEstimator | None = None, rodent_estimator: BaseEstimator | None = None,
     *, output_dir: Path | None = None, max_lots: int | None = None, run_label: str = "Project models",
-    validation_month: date | None = None,
+    validation_month: date | None = None, num_splits: int = 1,
 ) -> pd.DataFrame:
     """Train each task separately, predict three months per call, evaluate, and save plots."""
     final_dir = Path(final_dir)
@@ -225,7 +274,10 @@ def main(
         raise ValueError("Use an output directory outside the final input dataset.")
     output_dir.mkdir(parents=True, exist_ok=True)
     models, training = train_models(final_dir, static_features, train_window,
-        complaint_estimator, rodent_estimator, max_lots=max_lots, validation_month=validation_month)
+        complaint_estimator, rodent_estimator, max_lots=max_lots, validation_month=validation_month, num_splits=num_splits)
+    cv_filename = "borough_cv_metrics.csv"
+    cv_columns = ["task", "borough_code", "borough", "horizon", "n_train_rows", "n_validation_rows", *BINARY_METRICS]
+    pd.DataFrame(training.pop("borough_cv_metrics"), columns=cv_columns).to_csv(output_dir / cv_filename, index=False)
     model_files = {"complaint": "complaint_model.joblib", "rodent": "rodent_model.joblib"}
     versions = {"python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__,
                 "scikit-learn": sklearn.__version__, "lightgbm": lightgbm.__version__, "joblib": joblib.__version__}
@@ -238,7 +290,8 @@ def main(
         LOGGER.info("Saved fitted %s model to %s", task, output_dir / filename)
     loss_history = pd.DataFrame(training.pop("loss_history"))
     evaluation_cutoff = predict_month + pd.DateOffset(months=3)
-    predictions, evaluation = predict_models(models, final_dir, static_features, predict_month, max_lots=max_lots)
+    predictions, evaluation = predict_models(models, final_dir, static_features, predict_month,
+                                            max_lots=max_lots, num_splits=num_splits)
     rows = []
     for h in (1, 2, 3):
         for task, model, family, prefix in (
@@ -246,30 +299,9 @@ def main(
                 ("rodent", models[1], "rat_active", "rat_active_probability")):
             truth = evaluation[f"y_{family}_next_{h}m"].to_numpy()
             pred = predictions[f"pred_{prefix}_next_{h}m"].to_numpy()
-            valid = np.isfinite(truth)
-            observed, forecast = truth[valid], pred[valid]
             threshold = float(getattr(model, "threshold_", .5))
-            row = {"task": task, "horizon": h, "n_rows": int(valid.sum()),
-                   "coverage": float(valid.mean()), "threshold": threshold, "run_label": run_label, "reason": ""}
-            if not valid.any():
-                row["reason"] = "No observed labels"
-            else:
-                decisions = forecast >= threshold
-                row.update(n_positive=int(observed.sum()), brier=brier_score_loss(observed, forecast),
-                           log_loss=log_loss(observed, np.column_stack([1 - forecast, forecast]), labels=[0, 1]),
-                           accuracy=accuracy_score(observed, decisions),
-                           precision=precision_score(observed, decisions, zero_division=0),
-                           recall=recall_score(observed, decisions, zero_division=0),
-                           f1=f1_score(observed, decisions, zero_division=0))
-                if len(np.unique(observed)) == 2:
-                    row.update(roc_auc=roc_auc_score(observed, forecast),
-                               average_precision=average_precision_score(observed, forecast))
-                else:
-                    row.update(roc_auc=np.nan, average_precision=np.nan, reason="Only one observed class")
-            rows.append(row)
-    metrics = pd.DataFrame(rows).reindex(columns=["task", "horizon", "n_rows", "coverage",
-        "n_positive", "brier", "log_loss", "roc_auc", "average_precision", "threshold", "precision",
-        "recall", "f1", "accuracy", "reason", "run_label"])
+            rows.append(dict(task=task, horizon=h, run_label=run_label, **binary_metrics(truth, pred, threshold)))
+    metrics = pd.DataFrame(rows, columns=["task", "horizon", *BINARY_METRICS, "run_label"])
     predictions.to_parquet(output_dir / "predictions.parquet", index=False)
     evaluation.to_parquet(output_dir / "evaluation.parquet", index=False)
     metrics.to_csv(output_dir / "metrics.csv", index=False)
@@ -278,6 +310,7 @@ def main(
                 "sampling_seed": 42, "train_window": [str(value.date()) for value in (start, end, cutoff)],
                 "predict_month": str(predict_month.date()), "evaluation_cutoff": str(evaluation_cutoff.date()),
                 "loss_validation_month": str(validation_month.date()) if validation_month is not None else None,
+                "borough_cv": {"method": "leave_one_borough_out", "metrics_file": cv_filename},
                 **training, "stride_months": 3, "prediction_rows": len(predictions),
                 "dynamic_features": {"complaint": COMPLAINT_FEATURES, "rodent": RODENT_FEATURES},
                 "static_features": static_features,
@@ -306,9 +339,10 @@ if __name__ == "__main__":
     parser.add_argument("--validation-month", type=date.fromisoformat,
                         help="Time-validation origin for early stopping and both classification thresholds; defaults to predict-month minus three if on or after label-cutoff")
     parser.add_argument("--max-lots", type=int, help="Fixed random BBL cohort, seed 42; omit for all BBLs")
+    parser.add_argument("--num-splits", type=int, default=1, help="Number of BBL shards for fixed-tree leaf updates")
     parser.add_argument("--static-features", nargs="*", default=DEFAULT_STATIC)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     main(args.final_dir, tuple(args.static_features), (args.train_start, args.train_end, args.label_cutoff),
          args.predict_month, output_dir=args.output_dir, max_lots=args.max_lots,
-         validation_month=args.validation_month)
+         validation_month=args.validation_month, num_splits=args.num_splits)

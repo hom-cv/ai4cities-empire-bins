@@ -17,7 +17,8 @@ def collect_loss_history(model, X: pd.DataFrame, y: np.ndarray, task: str, split
     estimator = getattr(model, "model_", None)
     method, loss_name = "staged_predict_proba", "log_loss"
     n_labels = int(np.isfinite(y).sum())
-    if task == "complaint":
+    # Native early-stopping scores cover only the initial fit for a sharded model.
+    if task == "complaint" and getattr(estimator, "num_splits_", 1) == 1:
         native = getattr(estimator, "evals_result_", {}).get(split, {}).get("binary_logloss")
         if (native is None and getattr(model, "validation_used_", False)
                 and getattr(estimator, "scoring", None) == "loss"

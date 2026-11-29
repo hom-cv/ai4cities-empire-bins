@@ -5,8 +5,10 @@ from typing import Self
 from numpy.typing import ArrayLike, NDArray
 from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from lightgbm import LGBMClassifier, early_stopping
-from sklearn.metrics import precision_recall_curve
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.utils.validation import has_fit_parameter
+
+from models.validation import configure_histogram_fit, f1_threshold
 
 
 def to_long_format(X, y=None):
@@ -34,7 +36,7 @@ class ComplaintForecaster(ClassifierMixin, BaseEstimator):
     def __init__(self, estimator: BaseEstimator | None = None):
         self.estimator = estimator
 
-    def fit(self, X: ArrayLike, y: ArrayLike, *, X_val=None, y_val=None) -> Self:
+    def fit(self, X: ArrayLike, y: ArrayLike, *, X_val=None, y_val=None, calibrate_threshold=True) -> Self:
         """Fit binary targets; choose a pooled F1 threshold on validation only."""
         if (X_val is None) != (y_val is None):
             raise ValueError("Provide both X_val and y_val.")
@@ -43,13 +45,13 @@ class ComplaintForecaster(ClassifierMixin, BaseEstimator):
             raise ValueError("At least one observed target is required.")
         targets = targets.astype(int)
         self.classes_, self.threshold_, self.validation_used_ = np.array([0, 1]), .5, False
-        if len(np.unique(targets)) == 1:
+        class_counts = np.unique(targets, return_counts=True)[1]
+        if len(class_counts) == 1:
             self.model_, self.only_answer_ = None, int(targets[0])
             return self
-        self.model_ = clone(self.estimator) if self.estimator is not None else LGBMClassifier(
-            objective="binary", learning_rate=.03, n_estimators=1000, num_leaves=15,
-            min_child_samples=75, reg_lambda=10, colsample_bytree=.9, subsample=.9,
-            subsample_freq=1, random_state=42, n_jobs=2, verbosity=-1, force_col_wise=True)
+        self.model_ = clone(self.estimator) if self.estimator is not None else HistGradientBoostingClassifier(
+            learning_rate=.05, max_iter=300, max_leaf_nodes=15, min_samples_leaf=50,
+            l2_regularization=10, early_stopping=True, n_iter_no_change=20, random_state=42)
         fit_params = {}
         if X_val is not None:
             validation_features, validation_targets = to_long_format(X_val, y_val)
@@ -66,13 +68,13 @@ class ComplaintForecaster(ClassifierMixin, BaseEstimator):
                     eval_names=["train", "validation"],
                     callbacks=[early_stopping(50, first_metric_only=True, verbose=False)])
                 self.validation_used_ = True
+        if self.estimator is None:
+            configure_histogram_fit(self.model_, features, class_counts, bool(fit_params))
         self.model_.fit(features, targets, **fit_params)
-        if X_val is not None and len(np.unique(validation_targets)) == 2:
+        if calibrate_threshold and X_val is not None and len(np.unique(validation_targets)) == 2:
             positive = int(np.flatnonzero(np.asarray(self.model_.classes_) == 1)[0])
             probabilities = self.model_.predict_proba(validation_features)[:, positive]
-            precision, recall, thresholds = precision_recall_curve(validation_targets, probabilities)
-            f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-15)
-            self.threshold_ = float(thresholds[np.argmax(f1)])
+            self.threshold_ = f1_threshold(validation_targets, probabilities)
         return self
 
     def predict(self, X: ArrayLike) -> NDArray:
