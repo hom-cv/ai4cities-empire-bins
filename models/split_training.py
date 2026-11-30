@@ -1,5 +1,4 @@
 """Fit one binary histogram booster across disjoint BBL cohorts."""
-import logging
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,11 +12,8 @@ from sklearn.ensemble._hist_gradient_boosting.predictor import TreePredictor
 from sklearn.utils._openmp_helpers import _openmp_effective_n_threads
 
 from models.complaint_model import to_long_format
-from models.validation import BOROUGHS, borough_codes, borough_scores, f1_threshold, positive_probabilities
+from models.validation import borough_codes, f1_threshold, positive_probabilities, score_borough_folds
 from models.visualize import collect_loss_history
-
-LOGGER = logging.getLogger(__name__)
-
 
 def update_leaves(estimator, features, targets):
     """Take one regularized Newton step per visited leaf, one tree at a time."""
@@ -101,32 +97,28 @@ def fit_shards(model, shards, *, exclude=None, initial_validation=None):
     return seed
 
 
-def validate_split_boroughs(model, shards, task):
-    results = []
-    row_counts = sum(s.rows for s in shards)
-    for code, name in BOROUGHS.items():
-        n_train = int(row_counts.sum() - row_counts[code])
-        LOGGER.info("%s CV: holding out %s (%d training rows, %d held-out rows)", task, name, n_train, row_counts[code])
-        fold = None
-        if n_train and row_counts[code]:
-            fold = clone(model)
-            fit_shards(fold, shards, exclude=code)
-        truth = np.empty((row_counts[code], 3))
-        forecasts = np.empty_like(truth) if fold is not None else None
-        offset = 0
-        for shard in shards:
-            if shard.rows[code]:
-                X, y = shard.read(code, held_out=True)
-                batch = slice(offset, offset + len(y))
-                truth[batch] = y
-                if fold is not None:
-                    forecasts[batch] = positive_probabilities(fold, X, task)
-                offset += len(y)
-                del X, y
-        results.extend(borough_scores(task, code, n_train, truth, forecasts,
-                                      fold.threshold_ if fold is not None else np.nan))
-        del truth, forecasts, fold
-    return results
+def validate_split_boroughs(model, shards, task, validation_shards, test_shards):
+    def fit_fold(code):
+        fold = clone(model)
+        fit_shards(fold, shards, exclude=code,
+                   initial_validation=(lambda i: validation_shards[i].read(code)) if validation_shards else None)
+        labels, probabilities = [], []
+        for shard in validation_shards:
+            X, y = shard.read(code)
+            observed = np.isfinite(y)
+            if observed.any():
+                labels.append(y[observed])
+                probabilities.append(positive_probabilities(fold, X, task)[observed])
+            del X, y
+        if labels:
+            fold.threshold_ = f1_threshold(np.concatenate(labels), np.concatenate(probabilities))
+        return fold
+
+    def held_batches(code):
+        return (s.read(code, held_out=True) for s in test_shards if s.rows[code])
+
+    return score_borough_folds(task, sum(s.rows for s in shards), sum(s.rows for s in test_shards),
+                               fit_fold, held_batches)
 
 
 def evaluate_shards(model, batches, task, split):
@@ -157,7 +149,7 @@ def evaluate_shards(model, batches, task, split):
             for i, loss in enumerate(loss_sums, 1)], counts.tolist()
 
 
-def train_split_task(model, task, splits, load_train, load_validation, info):
+def train_split_task(model, task, splits, load_train, load_validation, load_test, info):
     estimator = model.estimator
     if estimator is not None and not isinstance(estimator, HistGradientBoostingClassifier):
         raise ValueError("num_splits > 1 requires HistGradientBoostingClassifier.")
@@ -166,22 +158,30 @@ def train_split_task(model, task, splits, load_train, load_validation, info):
     # Cache one task at a time so the five folds can reread the same features
     # without expanding twelve months of panel history for every fold.
     with TemporaryDirectory(prefix="ai4c-training-") as directory:
-        shards, stats = [], []
+        shards, validation_shards, test_shards, stats = [], [], [], []
         for i, lots in enumerate(splits):
             X, y = load_train(lot_ids=lots)
             info["feature_columns"][task] = X.columns.tolist()
             stats.append(dict(rows=len(X), labels=np.isfinite(y).sum(axis=0).tolist()))
             shards.append(TrainingShard.save(Path(directory) / f"{i}.joblib", X, y))
             del X, y
+            for prefix, loader, cache in (("test", load_test, test_shards),
+                                          ("validation", load_validation, validation_shards)):
+                if loader is not None:
+                    X, y = loader(lot_ids=lots)
+                    cache.append(TrainingShard.save(Path(directory) / f"{prefix}-{i}.joblib", X, y))
+                    del X, y
         info["training_rows"][task] = sum(s["rows"] for s in stats)
         if not info["training_rows"][task]:
             raise ValueError(f"No eligible {task} samples with twelve consecutive monthly rows.")
         info["training_labels"][task] = np.sum([s["labels"] for s in stats], axis=0).tolist()
         info["training_splits"][task] = stats
-        info["borough_cv_metrics"].extend(validate_split_boroughs(model, shards, task))
+        folds, pooled = validate_split_boroughs(model, shards, task, validation_shards, test_shards)
+        info["borough_cv_metrics"].extend(folds)
+        info["borough_cv_pooled_metrics"].extend(pooled)
 
         def validation(i):
-            return load_validation(lot_ids=splits[i])
+            return validation_shards[i].read()
 
         seed = fit_shards(model, shards, initial_validation=validation if load_validation else None)
         info["split_initialization"][task] = (

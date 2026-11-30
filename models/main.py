@@ -163,6 +163,7 @@ def train_models(
     final_dir: Path, static_features: tuple[str, ...], window: tuple[date, date, date],
     complaint_estimator: BaseEstimator | None = None, rodent_estimator: BaseEstimator | None = None,
     *, max_lots: int | None = None, validation_month: date | None = None, num_splits: int = 1,
+    predict_month: date | None = None,
 ) -> tuple[tuple[ComplaintForecaster, RatActivityForecaster], dict]:
     """Validate each task by borough, then fit its citywide model with optional time validation."""
     models = (ComplaintForecaster(complaint_estimator), RatActivityForecaster(rodent_estimator))
@@ -170,27 +171,38 @@ def train_models(
     info = {"num_splits": int(num_splits), "training_splits": {}, "training_rows": {},
             "training_labels": {}, "feature_columns": {},
             "boosting_iterations": {}, "loss_history": [], "loss_validation_labels": {},
-            "validation_used_for_fit": {}, "estimator_settings": {}, "borough_cv_metrics": []}
+            "validation_used_for_fit": {}, "estimator_settings": {}, "borough_cv_metrics": [],
+            "borough_cv_pooled_metrics": []}
     validation_month = pd.Timestamp(validation_month) if validation_month is not None else None
     if validation_month is not None and (validation_month.day != 1 or validation_month < pd.Timestamp(window[2])):
         raise ValueError("Use a first-of-month validation date on or after label_cutoff.")
+    earliest_test = max(map(pd.Timestamp, window[1:]))
+    if validation_month is not None:
+        earliest_test = max(earliest_test, validation_month + pd.DateOffset(months=3))
+    test_month = pd.Timestamp(predict_month) if predict_month is not None else earliest_test
+    if test_month.day != 1 or test_month < earliest_test:
+        raise ValueError("The backtest origin must follow all training and validation labels.")
+    test_window = (test_month, test_month, test_month + pd.DateOffset(months=3))
     if num_splits > 1:
         info["split_initialization"] = {}
     for task, model in zip(("complaint", "rodent"), models):
         load_train = partial(prepare_data, final_dir, static_features, window, task, training=True)
+        load_test = partial(prepare_data, final_dir, static_features, test_window, task)
         load_validation = None
         if validation_month is not None:
             validation_window = (validation_month, validation_month, validation_month + pd.DateOffset(months=3))
             load_validation = partial(prepare_data, final_dir, static_features, validation_window, task)
         if num_splits > 1:
-            train_split_task(model, task, splits, load_train, load_validation, info)
+            train_split_task(model, task, splits, load_train, load_validation, load_test, info)
         else:
             X, y = load_train(max_lots=max_lots)
-            info["borough_cv_metrics"].extend(validate_boroughs(model, X, y, task))
             validation = {}
             if load_validation:
                 validation["X_val"], validation["y_val"] = load_validation(max_lots=max_lots)
                 info["loss_validation_labels"][task] = np.isfinite(validation["y_val"]).sum(axis=0).tolist()
+            folds, pooled = validate_boroughs(model, X, y, task, validation, load_test(max_lots=max_lots))
+            info["borough_cv_metrics"].extend(folds)
+            info["borough_cv_pooled_metrics"].extend(pooled)
             info["training_rows"][task] = len(X)
             info["training_labels"][task] = np.isfinite(y).sum(axis=0).tolist()
             info["training_splits"][task] = [dict(rows=len(X), labels=info["training_labels"][task])]
@@ -274,10 +286,14 @@ def main(
         raise ValueError("Use an output directory outside the final input dataset.")
     output_dir.mkdir(parents=True, exist_ok=True)
     models, training = train_models(final_dir, static_features, train_window,
-        complaint_estimator, rodent_estimator, max_lots=max_lots, validation_month=validation_month, num_splits=num_splits)
+        complaint_estimator, rodent_estimator, max_lots=max_lots, validation_month=validation_month,
+        num_splits=num_splits, predict_month=predict_month)
     cv_filename = "borough_cv_metrics.csv"
     cv_columns = ["task", "borough_code", "borough", "horizon", "n_train_rows", "n_validation_rows", *BINARY_METRICS]
     pd.DataFrame(training.pop("borough_cv_metrics"), columns=cv_columns).to_csv(output_dir / cv_filename, index=False)
+    pooled_filename = "borough_cv_pooled_metrics.csv"
+    pd.DataFrame(training.pop("borough_cv_pooled_metrics"), columns=["task", "horizon", *BINARY_METRICS]).to_csv(
+        output_dir / pooled_filename, index=False)
     model_files = {"complaint": "complaint_model.joblib", "rodent": "rodent_model.joblib"}
     versions = {"python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__,
                 "scikit-learn": sklearn.__version__, "lightgbm": lightgbm.__version__, "joblib": joblib.__version__}
@@ -310,7 +326,9 @@ def main(
                 "sampling_seed": 42, "train_window": [str(value.date()) for value in (start, end, cutoff)],
                 "predict_month": str(predict_month.date()), "evaluation_cutoff": str(evaluation_cutoff.date()),
                 "loss_validation_month": str(validation_month.date()) if validation_month is not None else None,
-                "borough_cv": {"method": "leave_one_borough_out", "metrics_file": cv_filename},
+                "borough_cv": {"method": "leave_one_borough_out", "metrics_file": cv_filename,
+                              "pooled_metrics_file": pooled_filename, "test_origin": str(predict_month.date()),
+                              "threshold_selection": "maximum pooled F1 on training boroughs at validation origin"},
                 **training, "stride_months": 3, "prediction_rows": len(predictions),
                 "dynamic_features": {"complaint": COMPLAINT_FEATURES, "rodent": RODENT_FEATURES},
                 "static_features": static_features,

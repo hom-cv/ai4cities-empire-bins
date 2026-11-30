@@ -43,6 +43,10 @@ class RatActivityForecaster(ClassifierMixin, BaseEstimator):
         class_counts = np.unique(targets, return_counts=True)[1]
         if len(class_counts) == 1:
             self.model_, self.only_answer_ = None, int(targets[0])
+            if calibrate_threshold and y_val is not None:
+                observed = np.asarray(y_val)[np.isfinite(y_val)]
+                if len(np.unique(observed)) == 2:
+                    self.threshold_ = float(self.only_answer_)
             return self
         self.model_ = clone(self.estimator) if self.estimator is not None else HistGradientBoostingClassifier(
             learning_rate=.03, max_iter=1000, max_leaf_nodes=15, min_samples_leaf=50,
@@ -50,7 +54,8 @@ class RatActivityForecaster(ClassifierMixin, BaseEstimator):
         fit_params = {}
         if X_val is not None:
             validation_features, validation_targets = to_long_format(X_val, y_val)
-            if len(validation_targets) and has_fit_parameter(self.model_, "X_val"):
+            if (len(validation_targets) and has_fit_parameter(self.model_, "X_val")
+                    and getattr(self.model_, "early_stopping", None) is not False):
                 fit_params = dict(X_val=validation_features, y_val=validation_targets)
         self.validation_used_ = bool(fit_params)
         if self.estimator is None:

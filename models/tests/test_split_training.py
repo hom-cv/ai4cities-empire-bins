@@ -58,16 +58,26 @@ class ShardTrainingTests(unittest.TestCase):
 
     def test_each_fold_excludes_held_borough_from_both_fit_and_leaf_updates(self):
         shards = [self.shard(i, [[0, 1, np.nan]] * 10) for i in range(3)]
+        calibration = [self.shard(i + 3, [[1, 0, np.nan]] * 10) for i in range(3)]
+        backtest = [self.shard(i + 6, [[0, 1, np.nan]] * 10) for i in range(3)]
         seen_scores = []
         case = self
 
         class AuditedForecaster(ComplaintForecaster):
             def fit(self, X, y, **kwargs):
+                allowed = set(X.index.get_level_values("bbl").str[0])
+                case.assertEqual(set(kwargs["X_val"].index.get_level_values("bbl").str[0]), allowed)
                 super().fit(X, y, **kwargs)
                 self.model_.seen = set(X.id)
                 return self
 
             def predict_proba(self, X):
+                if X.id.max() < 600:
+                    codes = set(X.index.get_level_values("bbl").str[0])
+                    case.assertEqual(codes, {str(int(i) % 5 + 1) for i in self.model_.seen})
+                    # Later shards put positives at 0.2; a seed-only threshold would be 0.4.
+                    p = .4 if X.id.max() < 400 else .2
+                    return [np.tile([1 - p, p], (len(X), 1)) for _ in range(3)]
                 code = int(X.index[0][0][0])
                 expected = {i * 100 + j for i in range(3) for j in range(10) if j % 5 + 1 != code}
                 case.assertEqual(self.model_.seen, expected)
@@ -79,8 +89,11 @@ class ShardTrainingTests(unittest.TestCase):
             update_leaves(estimator, features, targets)
 
         with patch("models.split_training.update_leaves", side_effect=record_update):
-            result = validate_split_boroughs(AuditedForecaster(self.estimator), shards, "complaint")
-        self.assertCountEqual(seen_scores, [i * 100 + j for i in range(3) for j in range(10)])
+            result, pooled = validate_split_boroughs(AuditedForecaster(self.estimator), shards, "complaint",
+                                                     calibration, backtest)
+        self.assertCountEqual(seen_scores, [i * 100 + j for i in range(6, 9) for j in range(10)])
+        self.assertTrue(all(row["threshold"] == .2 for row in result))
+        self.assertEqual([row["n_rows"] for row in pooled], [30, 30, 0])
         self.assertEqual(len(result), 15)
         self.assertTrue(all(row["n_train_rows"] == 24 and row["n_validation_rows"] == 6 for row in result))
 

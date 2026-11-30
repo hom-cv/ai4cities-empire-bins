@@ -58,7 +58,7 @@ def binary_metrics(truth, probability, threshold):
     valid = np.isfinite(truth)
     observed = truth[valid]
     row = dict(n_rows=len(observed), coverage=valid.mean() if len(valid) else np.nan,
-               threshold=threshold, reason="")
+               threshold=threshold if np.isscalar(threshold) else np.nan, reason="")
     if not len(observed):
         row["reason"] = "No observed labels" if len(truth) else "No eligible rows in held-out borough"
         return row
@@ -67,7 +67,10 @@ def binary_metrics(truth, probability, threshold):
         row["reason"] = "No eligible training rows outside held-out borough"
         return row
     forecast = probability[valid]
-    decisions = forecast >= threshold
+    if not np.isfinite(forecast).all():
+        row["reason"] = "A held-out borough has observed labels but no fitted fold"
+        return row
+    decisions = forecast >= (threshold if np.isscalar(threshold) else threshold[valid])
     row.update(brier=brier_score_loss(observed, forecast),
                log_loss=log_loss(observed, np.column_stack([1 - forecast, forecast]), labels=[0, 1]),
                accuracy=accuracy_score(observed, decisions),
@@ -100,25 +103,57 @@ def borough_scores(task, code, n_train, truth, forecasts, threshold):
     return results
 
 
-def validate_boroughs(model, X, y, task):
-    """Perform five spatial folds on training-window rows before fitting the citywide model."""
-    boroughs = borough_codes(X)
-    results = []
+def score_borough_folds(task, train_counts, test_counts, fit_fold, held_batches):
+    """Score held-out lots, then pool their probabilities and fold-specific decisions."""
+    results, truths, predictions, thresholds = [], [], [], []
     for code, name in BOROUGHS.items():
-        held = np.flatnonzero(boroughs == code)
-        n_train = len(y) - len(held)
-        LOGGER.info("%s CV: holding out %s (%d training rows, %d held-out rows)", task, name, n_train, len(held))
-        forecasts, threshold = None, np.nan
-        if n_train and len(held):
-            train = np.flatnonzero(boroughs != code)
-            fold = clone(model, safe=False)
-            fold.fit(X.iloc[train], y[train])
-            threshold = float(fold.threshold_)
-            # Bound the temporary horizon matrices when a whole borough has millions of rows.
-            forecasts = np.empty((len(held), 3))
-            for start in range(0, len(held), 50_000):
-                batch = slice(start, start + 50_000)
-                forecasts[batch] = positive_probabilities(fold, X.iloc[held[batch]], task)
-            del fold, train
-        results.extend(borough_scores(task, code, n_train, y[held], forecasts, threshold))
-    return results
+        n_train, n_test = int(train_counts.sum() - train_counts[code]), int(test_counts[code])
+        LOGGER.info("%s CV: holding out %s (%d training rows, %d backtest rows)", task, name, n_train, n_test)
+        fold = fit_fold(code) if n_train and n_test else None
+        threshold = float(fold.threshold_) if fold is not None else np.nan
+        truth = np.empty((n_test, 3))
+        forecast = np.full_like(truth, np.nan)
+        offset = 0
+        for X, y in held_batches(code):
+            batch = slice(offset, offset + len(y))
+            truth[batch] = y
+            if fold is not None:
+                forecast[batch] = positive_probabilities(fold, X, task)
+            offset += len(y)
+            del X, y
+        results.extend(borough_scores(task, code, n_train, truth, forecast if fold is not None else None, threshold))
+        truths.append(truth)
+        predictions.append(forecast)
+        thresholds.append(np.full(n_test, threshold))
+        del fold
+    truth, forecast, threshold = map(np.concatenate, (truths, predictions, thresholds))
+    pooled = [dict(task=task, horizon=j + 1, **binary_metrics(truth[:, j], forecast[:, j], threshold))
+              for j in range(3)]
+    return results, pooled
+
+
+def validate_boroughs(model, X, y, task, validation, test):
+    train_codes = borough_codes(X)
+    X_test, y_test = test
+    test_codes = borough_codes(X_test)
+    if validation:
+        val_codes = borough_codes(validation["X_val"])
+
+    def fit_fold(code):
+        train = train_codes != code
+        calibration = {}
+        if validation:
+            keep = val_codes != code
+            calibration = dict(X_val=validation["X_val"].iloc[keep], y_val=validation["y_val"][keep])
+        fold = clone(model, safe=False)
+        fold.fit(X.iloc[train], y[train], **calibration)
+        return fold
+
+    def held_batches(code):
+        held = np.flatnonzero(test_codes == code)
+        for start in range(0, len(held), 50_000):
+            batch = held[start:start + 50_000]
+            yield X_test.iloc[batch], y_test[batch]
+
+    return score_borough_folds(task, np.bincount(train_codes, minlength=6),
+                               np.bincount(test_codes, minlength=6), fit_fold, held_batches)

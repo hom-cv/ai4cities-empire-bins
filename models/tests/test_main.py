@@ -141,8 +141,10 @@ class MainTests(unittest.TestCase):
                 np.testing.assert_array_equal(np.sum([s["labels"] for s in stats], axis=0),
                                               np.isfinite(y).sum(axis=0))
                 counts = cv[(cv.task == task) & (cv.horizon == 1)]
-                self.assertEqual(counts.n_validation_rows.sum(), len(y))
-                self.assertTrue((counts.n_train_rows + counts.n_validation_rows == len(y)).all())
+                self.assertEqual(counts.n_validation_rows.sum(), len(predictions))
+                for fold in counts.itertuples():
+                    train_codes = X.index.get_level_values("bbl").str[0].astype(int)
+                    self.assertEqual(fold.n_train_rows, (train_codes != fold.borough_code).sum())
                 model = joblib.load(output / run["model_files"][task])
                 X, _ = pipeline.prepare_data(self.root, self.static, (date(2025, 9, 1),) * 3, task)
                 family = "sr_core" if task == "complaint" else "rat_active"
@@ -243,8 +245,8 @@ class MainTests(unittest.TestCase):
         prepare = pipeline.prepare_data
         references = []
         def check_release(*args, **kwargs):
-            if references:
-                self.assertIsNone(references[-1]())
+            if kwargs.get("training"):
+                self.assertTrue(all(ref() is None for ref in references))
             X, y = prepare(*args, **kwargs)
             references.append(weakref.ref(X))
             return X, y
@@ -267,6 +269,9 @@ class MainTests(unittest.TestCase):
         y = np.tile([[1., 0., np.nan], [0., 1., 1.]], (5, 1))
         X_val = X.iloc[::2].copy()
         X_val.index = pd.MultiIndex.from_product([lots, [calibration_month]], names=X.index.names)
+        test_month = pd.Timestamp("2025-09-01")
+        X_test = X_val.copy()
+        X_test.index = pd.MultiIndex.from_product([lots, [test_month]], names=X.index.names)
         scored = []
         case = self
 
@@ -274,22 +279,24 @@ class MainTests(unittest.TestCase):
             def fit(self, X, y, *, X_val=None, y_val=None):
                 self.lots_ = set(X.index.get_level_values("bbl"))
                 case.assertEqual(set(X.index.get_level_values("month")), set(training_months))
-                if X_val is not None:
-                    case.assertEqual(self.lots_, set(lots))
-                    case.assertEqual(set(X_val.index.get_level_values("month")), {calibration_month})
-                self.threshold_ = .5
+                case.assertIsNotNone(X_val)
+                case.assertEqual(self.lots_, set(X_val.index.get_level_values("bbl")))
+                case.assertEqual(set(X_val.index.get_level_values("month")), {calibration_month})
+                self.threshold_ = .25 if lots[0] in self.lots_ else .75
                 return self
 
             def predict_proba(self, X):
                 held_out = set(X.index.get_level_values("bbl"))
                 case.assertEqual(len(held_out), 1)
                 case.assertEqual(self.lots_, set(lots) - held_out)
-                case.assertEqual(set(X.index.get_level_values("month")), set(training_months))
+                case.assertEqual(set(X.index.get_level_values("month")), {test_month})
                 scored.extend(held_out)
                 return [np.tile([.75, .25], (len(X), 1)) for _ in range(3)]
 
         def prepare(*args, training=False, **kwargs):
-            return (X, y) if training else (X_val, y[::2])
+            if training:
+                return X, y
+            return (X_val, y[::2]) if args[2][0] == calibration_month else (X_test, y[1::2])
 
         with patch.object(pipeline, "ComplaintForecaster", AuditedForecaster), patch.object(
                 pipeline, "RatActivityForecaster", AuditedForecaster), patch.object(
@@ -304,6 +311,11 @@ class MainTests(unittest.TestCase):
         self.assertTrue((third.n_rows == 1).all())
         self.assertTrue(third.roc_auc.isna().all())
         np.testing.assert_allclose(third.brier, (1 - .25) ** 2)
+        pooled = pd.DataFrame(info["borough_cv_pooled_metrics"])
+        third = pooled[pooled.horizon == 3]
+        np.testing.assert_allclose(third.recall, 4 / 5)
+        np.testing.assert_allclose(third.f1, 8 / 9)
+        self.assertTrue(third.threshold.isna().all())
 
     def test_full_entry_writes_metrics_predictions_and_plots(self):
         output_temp = tempfile.TemporaryDirectory()
@@ -319,6 +331,10 @@ class MainTests(unittest.TestCase):
         self.assertEqual(len(result), 3)
         metrics = pd.read_csv(output / "metrics.csv")
         self.assertEqual(len(metrics), 6)
+        pooled = pd.read_csv(output / "borough_cv_pooled_metrics.csv")
+        count_columns = ["n_rows", "n_positive", "coverage"]
+        pd.testing.assert_frame_equal(pooled.set_index(["task", "horizon"])[count_columns].sort_index(),
+                                      metrics.set_index(["task", "horizon"])[count_columns].sort_index())
         cv = pd.read_csv(output / "borough_cv_metrics.csv")
         self.assertEqual(len(cv), 30)
         self.assertEqual(set(cv.borough), {"Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island"})

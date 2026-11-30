@@ -57,6 +57,13 @@ class ForecasterTests(unittest.TestCase):
         model = ComplaintForecaster().fit(X, np.zeros((len(X), 3)))
         np.testing.assert_allclose(model.predict(X[:2]), np.zeros((2, 3)))
 
+    def test_constant_fold_calibrates_only_with_both_validation_classes(self):
+        X = np.zeros((1, 2))
+        for forecaster in (ComplaintForecaster, RatActivityForecaster):
+            for labels, expected in (([0, 1, np.nan], 0.), ([1, 1, np.nan], .5)):
+                model = forecaster().fit(X, np.zeros((1, 3)), X_val=X, y_val=np.array([labels]))
+                self.assertEqual(model.threshold_, expected)
+
     def test_small_training_folds_can_fit_without_a_stratified_holdout(self):
         for forecaster in (ComplaintForecaster, RatActivityForecaster):
             for n, positives in ((20, 1), (3, 2)):
