@@ -96,4 +96,22 @@ SCHEMAS = {
         ),
         optional_columns=("job_ticket_or_work_order_id", "approved_date"),
     ),
+    "tonnage": DatasetSchema(
+        dataset_id="ebb7-mvp5",
+        required_columns=(
+            "month",
+            "borough",
+            "communitydistrict",
+            "refusetonscollected",
+            "papertonscollected",
+            "mgptonscollected",
+        ),
+        optional_columns=(
+            "borough_id",
+            "resorganicstons",
+            "schoolorganictons",
+            "leavesorganictons",
+            "xmastreetons",
+        ),
+    ),
 }
