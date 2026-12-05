@@ -59,7 +59,8 @@ def collection_days(months: pd.Series | pd.DatetimeIndex) -> np.ndarray:
     return np.busday_count(starts, ends, weekmask="1111110")
 
 
-def load_series(path: Path, targets: tuple[str, ...], start: date | None = None) -> pd.DataFrame:
+def load_series(path: Path, targets: tuple[str, ...], start: date | None = None,
+                end: date | None = None) -> pd.DataFrame:
     """Return a complete monthly grid: rows (cd, stream, month), columns tons and cdays."""
     table = pd.read_parquet(path)
     missing = {"cd", "month", *targets} - set(table)
@@ -72,6 +73,10 @@ def load_series(path: Path, targets: tuple[str, ...], start: date | None = None)
         raise ValueError("Tonnage must have unique (cd, month) rows.")
     if start is not None:
         table = table[table.month >= pd.Timestamp(start)]
+    if end is not None:
+        table = table[table.month <= pd.Timestamp(end)]
+    if table.empty:
+        raise ValueError("No tonnage rows in the selected date range.")
     months = pd.date_range(table.month.min(), table.month.max(), freq="MS")
     grid = pd.MultiIndex.from_product([sorted(table.cd.unique()), months], names=["cd", "month"])
     wide = table.set_index(["cd", "month"])[list(targets)].reindex(grid)
@@ -216,7 +221,7 @@ def plot_citywide(backtest: pd.DataFrame, path: Path) -> None:
 
 def run(tonnage_path: Path, output_dir: Path, *, targets: tuple[str, ...] = DEFAULT_TARGETS,
         horizons: int = 3, backtest_origins: int = 12, start: date | None = date(2012, 1, 1),
-        exclude_covid: bool = True, params: dict | None = None) -> dict:
+        exclude_covid: bool = True, params: dict | None = None, end: date | None = None) -> dict:
     """Backtest, fit on all data, forecast, and write outputs. Returns the metrics table."""
     if horizons < 1 or horizons > 12:
         raise ValueError("horizons must be between 1 and 12.")
@@ -224,7 +229,7 @@ def run(tonnage_path: Path, output_dir: Path, *, targets: tuple[str, ...] = DEFA
         raise ValueError("backtest_origins must be at least 1.")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    series = load_series(Path(tonnage_path), tuple(targets), start)
+    series = load_series(Path(tonnage_path), tuple(targets), start, end)
     streams = list(targets)
     last = series.month.max()
     samples = {h: build_samples(series, h) for h in range(1, horizons + 1)}
@@ -272,6 +277,7 @@ def run(tonnage_path: Path, output_dir: Path, *, targets: tuple[str, ...] = DEFA
     summary = metrics[(metrics.stream == "all")].pivot(index="horizon", columns="method", values="wape")
     (output_dir / "run.json").write_text(json.dumps({
         "tonnage_path": str(Path(tonnage_path).resolve()), "targets": streams, "horizons": horizons,
+        "end": str(end) if end else None,
         "backtest_origins": [str(o.date()) for o in origins], "start": str(start) if start else None,
         "data_months": [str(series.month.min().date()), str(last.date())],
         "districts": int(series.cd.nunique()), "exclude_covid": exclude_covid,
@@ -284,6 +290,38 @@ def run(tonnage_path: Path, output_dir: Path, *, targets: tuple[str, ...] = DEFA
                     h, 100 * row.model, 100 * row.seasonal_naive, 100 * row.last_value)
     LOGGER.info("Saved backtest, metrics, forecasts and plot to %s", output_dir)
     return metrics
+
+
+LOT_STREAMS = {"dsny_refuse_tons": "refuse", "dsny_paper_tons": "paper", "dsny_mgp_tons": "mgp"}
+LOT_COLUMNS = [f"pred_district_{name}_tons_next_{h}m" for name in LOT_STREAMS.values() for h in (1, 2, 3)]
+
+
+def horizons_needed(tonnage_path: Path, predict_month: date) -> tuple[int, pd.Timestamp]:
+    """Horizons that reach predict_month + 3 from the last tonnage month on or before predict_month."""
+    origin = pd.Timestamp(predict_month)
+    months = pd.to_datetime(pd.read_parquet(tonnage_path, columns=["month"]).month).dt.to_period("M").dt.to_timestamp()
+    available = months[months <= origin]
+    if available.empty:
+        raise ValueError(f"No tonnage data on or before {origin.date()}.")
+    last = available.max()
+    needed = (origin.year - last.year) * 12 + origin.month - last.month + 3
+    if needed > 12:
+        raise ValueError(f"Tonnage data ends {last:%Y-%m}, too long before {origin:%Y-%m} to forecast "
+                         f"{origin + pd.DateOffset(months=3):%Y-%m}; refresh it with extract.py dsny-tonnage.")
+    return needed, last
+
+
+def district_columns(forecasts: pd.DataFrame, predict_month: date) -> pd.DataFrame:
+    """One row per district (index cd) with LOT_COLUMNS for the 3 months after predict_month."""
+    origin = pd.Timestamp(predict_month)
+    data = forecasts[forecasts.stream.isin(LOT_STREAMS)].copy()
+    data["month"] = pd.to_datetime(data.month)
+    data["h"] = (data.month.dt.year - origin.year) * 12 + data.month.dt.month - origin.month
+    data = data[data.h.between(1, 3)]
+    if set(data.h) != {1, 2, 3}:
+        raise ValueError(f"Tonnage forecasts do not cover the 3 months after {origin:%Y-%m}.")
+    data["column"] = "pred_district_" + data.stream.map(LOT_STREAMS) + "_tons_next_" + data.h.astype(str) + "m"
+    return data.pivot(index="cd", columns="column", values="forecast").reindex(columns=LOT_COLUMNS)
 
 
 if __name__ == "__main__":
@@ -300,8 +338,9 @@ if __name__ == "__main__":
     parser.add_argument("--keep-covid", action="store_true",
                         help="Also train on March-December 2020 targets")
     parser.add_argument("--params", type=Path, help="JSON file of LightGBM overrides")
+    parser.add_argument("--end", type=date.fromisoformat, help="Ignore tonnage after this month")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     run(args.tonnage_path, args.output_dir, targets=tuple(args.targets), horizons=args.horizons,
-        backtest_origins=args.backtest_origins, start=args.start, exclude_covid=not args.keep_covid,
+        backtest_origins=args.backtest_origins, start=args.start, exclude_covid=not args.keep_covid, end=args.end,
         params=json.loads(args.params.read_text()) if args.params else None)

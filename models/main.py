@@ -13,6 +13,7 @@ import joblib
 import psutil
 import pyarrow as pa
 import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 import sklearn
 import lightgbm
 from numpy.typing import NDArray
@@ -20,6 +21,7 @@ from sklearn.base import BaseEstimator
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from models import tonnage_model
 from models.complaint_model import ComplaintForecaster
 from models.rodent_model import RatActivityForecaster
 from models.split_training import train_split_task
@@ -261,14 +263,46 @@ def predict_models(
     return evaluation[prediction_columns].copy(), evaluation
 
 
+def forecast_tonnage(tonnage_path: Path, final_dir: Path, output_dir: Path, predict_month) -> dict:
+    """Run the tonnage model up to predict_month; return district columns and run details."""
+    pluto_columns = set(pq.ParquetFile(Path(final_dir) / "pluto.parquet").schema_arrow.names)
+    if "pluto_cd" not in pluto_columns:
+        raise ValueError("pluto.parquet needs pluto_cd to attach district tonnage to lots.")
+    horizons, last = tonnage_model.horizons_needed(tonnage_path, predict_month)
+    LOGGER.info("Forecasting DSNY tonnage from %s, %d months ahead", last.date(), horizons)
+    tonnage_dir = output_dir / "tonnage"
+    tonnage_model.run(tonnage_path, tonnage_dir, horizons=horizons, end=pd.Timestamp(predict_month))
+    columns = tonnage_model.district_columns(pd.read_csv(tonnage_dir / "forecasts.csv"), predict_month)
+    return {"columns": columns, "source": str(Path(tonnage_path).resolve()), "output_dir": "tonnage",
+            "data_through": str(last.date()), "tonnage_horizons": horizons,
+            "unit": "community district total tons", "lot_columns": tonnage_model.LOT_COLUMNS,
+            "districts": int(len(columns))}
+
+
+def add_tonnage_columns(predictions: pd.DataFrame, final_dir: Path, columns: pd.DataFrame) -> pd.DataFrame:
+    """Append each lot's district tonnage forecast (NaN where the district has none)."""
+    lots = pd.read_parquet(Path(final_dir) / "pluto.parquet", columns=["bbl", "pluto_cd"])
+    lots = pd.DataFrame({"bbl": lots.bbl.astype(str), "_cd": pd.to_numeric(lots.pluto_cd, errors="coerce")})
+    merged = predictions.merge(lots, on="bbl", how="left", validate="many_to_one")
+    merged = merged.merge(columns, left_on="_cd", right_index=True, how="left").drop(columns="_cd")
+    if len(merged) != len(predictions) or not merged.bbl.equals(predictions.bbl):
+        raise ValueError("Adding tonnage changed the prediction rows.")
+    return merged
+
+
 def main(
     final_dir: Path, static_features: tuple[str, ...],
     train_window: tuple[date, date, date], predict_month: date,
     complaint_estimator: BaseEstimator | None = None, rodent_estimator: BaseEstimator | None = None,
     *, output_dir: Path | None = None, max_lots: int | None = None, run_label: str = "Project models",
-    validation_month: date | None = None, num_splits: int = 1,
+    validation_month: date | None = None, num_splits: int = 1, tonnage_path: Path | None = None,
 ) -> pd.DataFrame:
-    """Train each task separately, predict three months per call, evaluate, and save plots."""
+    """Train each task separately, predict three months per call, evaluate, and save plots.
+
+    With tonnage_path (a clean DSNY tonnage table), the tonnage model also runs, first so
+    that a tonnage problem stops the run before training, and predictions.parquet gains
+    each lot's community-district tonnage forecast for the same three months.
+    """
     final_dir = Path(final_dir)
     start, end, cutoff = map(pd.Timestamp, train_window)
     predict_month = pd.Timestamp(predict_month)
@@ -285,6 +319,9 @@ def main(
     if output_dir.resolve() == final_dir.resolve() or final_dir.resolve() in output_dir.resolve().parents:
         raise ValueError("Use an output directory outside the final input dataset.")
     output_dir.mkdir(parents=True, exist_ok=True)
+    tonnage = None
+    if tonnage_path is not None:
+        tonnage = forecast_tonnage(Path(tonnage_path), final_dir, output_dir, predict_month)
     models, training = train_models(final_dir, static_features, train_window,
         complaint_estimator, rodent_estimator, max_lots=max_lots, validation_month=validation_month,
         num_splits=num_splits, predict_month=predict_month)
@@ -308,6 +345,9 @@ def main(
     evaluation_cutoff = predict_month + pd.DateOffset(months=3)
     predictions, evaluation = predict_models(models, final_dir, static_features, predict_month,
                                             max_lots=max_lots, num_splits=num_splits)
+    if tonnage is not None:
+        predictions = add_tonnage_columns(predictions, final_dir, tonnage.pop("columns"))
+        tonnage["unmatched_lots"] = int(predictions[tonnage_model.LOT_COLUMNS[0]].isna().sum())
     rows = []
     for h in (1, 2, 3):
         for task, model, family, prefix in (
@@ -335,7 +375,7 @@ def main(
                 "complaint_threshold": float(getattr(models[0], "threshold_", .5)),
                 "rodent_threshold": float(getattr(models[1], "threshold_", .5)),
                 "model_files": model_files, "library_versions": versions,
-                "model_classes": [type(model).__name__ for model in models]}
+                "model_classes": [type(model).__name__ for model in models], "tonnage": tonnage}
     (output_dir / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     plot_evaluation(evaluation, metrics, output_dir, title=run_label)
     plot_loss_curves(loss_history, output_dir, title=run_label)
@@ -359,8 +399,11 @@ if __name__ == "__main__":
     parser.add_argument("--max-lots", type=int, help="Fixed random BBL cohort, seed 42; omit for all BBLs")
     parser.add_argument("--num-splits", type=int, default=1, help="Number of BBL shards for fixed-tree leaf updates")
     parser.add_argument("--static-features", nargs="*", default=DEFAULT_STATIC)
+    parser.add_argument("--tonnage-path", type=Path,
+                        help="Clean DSNY tonnage table (data-pipeline transform/tonnage.parquet); also runs the "
+                             "tonnage model and adds district tonnage forecasts to predictions.parquet")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     main(args.final_dir, tuple(args.static_features), (args.train_start, args.train_end, args.label_cutoff),
          args.predict_month, output_dir=args.output_dir, max_lots=args.max_lots,
-         validation_month=args.validation_month, num_splits=args.num_splits)
+         validation_month=args.validation_month, num_splits=args.num_splits, tonnage_path=args.tonnage_path)
