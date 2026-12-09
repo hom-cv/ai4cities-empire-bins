@@ -1,0 +1,141 @@
+name: Refresh Forecasts
+
+on:
+  workflow_dispatch:
+    inputs:
+      forecast_origin:
+        description: "First-of-month forecast origin YYYY-MM-01 (blank = last complete month)"
+        required: false
+        default: ""
+      max_lots:
+        description: "Training cohort size (default 5000; 0 = all lots)"
+        required: false
+        default: "5000"
+      publish_release:
+        description: "Upload forecast.json.gz to rolling 'latest' GitHub Release and trigger Vercel"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-forecasts-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Python dependencies
+        working-directory: data-pipeline
+        env:
+          PIPENV_VENV_IN_PROJECT: "1"
+          PIPENV_IGNORE_VIRTUALENVS: "1"
+        run: |
+          python -m pip install --upgrade pip pipenv
+          pipenv sync
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend
+
+      - name: Determine target panel end month and forecast origin
+        id: dates
+        run: |
+          python - <<'EOF' >> "$GITHUB_OUTPUT"
+          from datetime import date, timedelta
+          import os
+
+          override = os.environ.get("INPUT_ORIGIN", "").strip()
+          if override:
+              origin = date.fromisoformat(override)
+          else:
+              origin = (date.today().replace(day=1) - timedelta(days=1)).replace(day=1)
+
+          print(f"forecast_origin={origin.isoformat()}")
+          print(f"end_month={origin:%Y-%m}")
+          EOF
+        env:
+          INPUT_ORIGIN: ${{ inputs.forecast_origin }}
+
+      - name: Extract NYC Open Data
+        working-directory: data-pipeline
+        env:
+          SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}
+        run: .venv/bin/python -u extract.py all
+
+      - name: Transform raw data and build monthly panel
+        working-directory: data-pipeline
+        run: |
+          .venv/bin/python -u transform.py
+          .venv/bin/python -u build.py --start-month 2020-01 --end-month "${{ steps.dates.outputs.end_month }}"
+
+      - name: Train models, run citywide inference, and export snapshot
+        run: |
+          data-pipeline/.venv/bin/python -u scripts/refresh_forecasts.py \
+            --forecast-origin "${{ steps.dates.outputs.forecast_origin }}" \
+            --max-lots "${{ inputs.max_lots || '5000' }}" \
+            --infer-splits 8
+
+      - name: Validate forecast snapshot and test frontend build
+        run: |
+          node frontend/scripts/validate-forecast.mjs
+          node --test frontend/tests/*.test.js
+          npm --prefix frontend run build
+
+      - name: Upload model evaluation artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-run-${{ steps.dates.outputs.forecast_origin }}
+          path: |
+            models/output/scheduled/**/metrics.csv
+            models/output/scheduled/**/run.json
+            models/output/scheduled/**/borough_cv_*.csv
+            models/output/scheduled/**/*.png
+          retention-days: 30
+
+      - name: Publish forecast.json.gz to rolling 'latest' release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Citywide NYC forecasts for origin ${{ steps.dates.outputs.forecast_origin }} (updated $(date -u +'%Y-%m-%d %H:%M UTC'))."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest frontend/public/data/forecast.json.gz --clobber
+            gh release edit latest --notes "$NOTES"
+          else
+            gh release create latest frontend/public/data/forecast.json.gz \
+              --title "Latest Citywide Forecasts" \
+              --notes "$NOTES"
+          fi
+
+      - name: Trigger Vercel redeploy
+        if: ${{ inputs.publish_release }}
+        env:
+          VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          if [ -n "${VERCEL_DEPLOY_HOOK:-}" ]; then
+            curl -fsS -X POST "$VERCEL_DEPLOY_HOOK"
+            echo ""
+          else
+            echo "VERCEL_DEPLOY_HOOK secret not set; skipping deploy trigger."
+          fi

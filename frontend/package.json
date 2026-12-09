@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/validate-forecast.mjs && vite build",
+    "build": "node scripts/fetch-forecast.mjs && node scripts/validate-forecast.mjs && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -23,6 +23,7 @@ export function SelectionDetails({ state, onSelectLot }) {
         ['Complaint coverage', coverage('complaints')],
         [METRICS.rats.tractLabel, formatValue(summary?.rats.value ?? null, 'rats')],
         ['Rat forecast coverage', coverage('rats')],
+        [METRICS.tonnage.tractLabel, formatValue(summary?.tonnage?.value ?? null, 'tonnage')],
       ]} />
       {!!ranked.length && <Disclosure title="Top 10 lots by selected forecast">
         <LotList>{ranked.map((lot) => <li key={lot.bbl}>
@@ -40,6 +41,7 @@ export function SelectionDetails({ state, onSelectLot }) {
       ['Tax lot (BBL)', p.bbl], ['Residential units', p.res_units],
       [METRICS.complaints.lotLabel, formatValue(valueFor(p, 'complaints', horizon), 'complaints')],
       [METRICS.rats.lotLabel, formatValue(valueFor(p, 'rats', horizon), 'rats')],
+      [METRICS.tonnage.lotLabel, formatValue(valueFor(p, 'tonnage', horizon), 'tonnage')],
     ]} />
     <Disclosure title="Observed context · prior 12 months">
       <Facts entries={[

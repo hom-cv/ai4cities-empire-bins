@@ -9,6 +9,23 @@ function Validation({ state }) {
   if (!forecast) return null;
   const meta = forecast.meta;
   const task = METRICS[metric].task;
+  if (metric === 'tonnage') {
+    const row = (Array.isArray(meta.tonnage_evaluation) ? meta.tonnage_evaluation : []).find((r) => r.horizon === horizon);
+    return <Note as="div" id="validation">
+      <h2>Rolling-origin tonnage backtest</h2>
+      <p>Forecast horizon: +{horizon} month ({targetMonth(meta.predict_month, horizon)})</p>
+      {row ? <>
+        <Facts entries={[
+          ['Backtest rows', formatCount(row.n)],
+          ['WAPE', Number.isFinite(row.wape) ? `${(row.wape * 100).toFixed(2)}%` : 'Unavailable'],
+          ['MAE', Number.isFinite(row.mae) ? `${row.mae.toFixed(1)} tons` : 'Unavailable'],
+          ['MAPE', Number.isFinite(row.mape) ? `${(row.mape * 100).toFixed(2)}%` : 'Unavailable'],
+          ['Skill vs seasonal naive', Number.isFinite(row.wape_skill_vs_seasonal_naive) ? `${(row.wape_skill_vs_seasonal_naive * 100).toFixed(1)}%` : 'Unavailable'],
+        ]} />
+        <Note>Community-district total DSNY refuse, paper, and MGP tonnage across 59 NYC districts.</Note>
+      </> : <Note>No tonnage evaluation available.</Note>}
+    </Note>;
+  }
   const row = (Array.isArray(meta.evaluation) ? meta.evaluation : []).find((r) => r.task === task && r.horizon === horizon);
   return <Note as="div" id="validation">
     <h2>{meta.evaluation_origin === meta.predict_month ? 'Held-out evaluation' : 'Historical held-out evaluation'}</h2>
