@@ -5,8 +5,9 @@ from typing import Self
 from numpy.typing import ArrayLike, NDArray
 from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.metrics import precision_recall_curve
 from sklearn.utils.validation import has_fit_parameter
+
+from models.validation import configure_histogram_fit, f1_threshold
 
 
 def to_long_format(X, y=None):
@@ -31,7 +32,7 @@ class RatActivityForecaster(ClassifierMixin, BaseEstimator):
     def __init__(self, estimator: BaseEstimator | None = None):
         self.estimator = estimator
 
-    def fit(self, X: ArrayLike, y: ArrayLike, *, X_val=None, y_val=None) -> Self:
+    def fit(self, X: ArrayLike, y: ArrayLike, *, X_val=None, y_val=None, calibrate_threshold=True) -> Self:
         """Fit observed targets; choose a pooled F1 threshold on validation only."""
         if (X_val is None) != (y_val is None):
             raise ValueError("Provide both X_val and y_val.")
@@ -39,8 +40,13 @@ class RatActivityForecaster(ClassifierMixin, BaseEstimator):
         if not len(targets):
             raise ValueError("At least one observed target is required.")
         self.classes_, self.threshold_, self.validation_used_ = np.array([0, 1]), .5, False
-        if len(np.unique(targets)) == 1:
+        class_counts = np.unique(targets, return_counts=True)[1]
+        if len(class_counts) == 1:
             self.model_, self.only_answer_ = None, int(targets[0])
+            if calibrate_threshold and y_val is not None:
+                observed = np.asarray(y_val)[np.isfinite(y_val)]
+                if len(np.unique(observed)) == 2:
+                    self.threshold_ = float(self.only_answer_)
             return self
         self.model_ = clone(self.estimator) if self.estimator is not None else HistGradientBoostingClassifier(
             learning_rate=.03, max_iter=1000, max_leaf_nodes=15, min_samples_leaf=50,
@@ -48,16 +54,17 @@ class RatActivityForecaster(ClassifierMixin, BaseEstimator):
         fit_params = {}
         if X_val is not None:
             validation_features, validation_targets = to_long_format(X_val, y_val)
-            if len(validation_targets) and has_fit_parameter(self.model_, "X_val"):
+            if (len(validation_targets) and has_fit_parameter(self.model_, "X_val")
+                    and getattr(self.model_, "early_stopping", None) is not False):
                 fit_params = dict(X_val=validation_features, y_val=validation_targets)
         self.validation_used_ = bool(fit_params)
+        if self.estimator is None:
+            configure_histogram_fit(self.model_, features, class_counts, bool(fit_params))
         self.model_.fit(features, targets.astype(int), **fit_params)
-        if X_val is not None and len(np.unique(validation_targets)) == 2:
+        if calibrate_threshold and X_val is not None and len(np.unique(validation_targets)) == 2:
             positive = int(np.flatnonzero(np.asarray(self.model_.classes_) == 1)[0])
             probabilities = self.model_.predict_proba(validation_features)[:, positive]
-            precision, recall, thresholds = precision_recall_curve(validation_targets, probabilities)
-            f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-15)
-            self.threshold_ = float(thresholds[np.argmax(f1)])
+            self.threshold_ = f1_threshold(validation_targets, probabilities)
         return self
 
     def predict(self, X: ArrayLike) -> NDArray:
